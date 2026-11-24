@@ -1,0 +1,89 @@
+`timescale 1ns/1ps
+// ============================================================================
+// mm_writeback - write-back stage                   (block "Write-back")
+//
+// One row of N 48-bit accumulators arrives per clock (wb_v). Each lane:
+//   qshift = 1 : y = sat16( (x + 2^(QF-1)) >>> QF )   Q15 result, rounded
+//   qshift = 0 : y = sat16( x )                       plain integer result
+// The 16-bit row is written to the Matrix C BRAM (port A) one clock later.
+// sat is a sticky flag (cleared by start) set when any lane saturates.
+// ============================================================================
+module mm_writeback #(
+    parameter N     = 8,
+    parameter DW    = 16,
+    parameter AW    = 48,
+    parameter QF    = 15,
+    parameter DEPTH = 512
+)(
+    (* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 aclk CLK" *)
+    (* X_INTERFACE_PARAMETER = "ASSOCIATED_RESET aresetn" *)
+    input  wire                      aclk,
+    (* X_INTERFACE_INFO = "xilinx.com:signal:reset:1.0 aresetn RST" *)
+    (* X_INTERFACE_PARAMETER = "POLARITY ACTIVE_LOW" *)
+    input  wire                      aresetn,
+    input  wire                      start,      // clears sat
+    input  wire                      qshift,
+    input  wire                      wb_v,
+    input  wire [$clog2(DEPTH)-1:0]  wb_addr,
+    input  wire [N*AW-1:0]           row_acc,
+    output reg                       sat,
+    // ---------------- BRAM_C write port (Matrix C BRAM, port A)
+    (* X_INTERFACE_INFO = "xilinx.com:interface:bram:1.0 BRAM_C CLK" *)
+    (* X_INTERFACE_PARAMETER = "MASTER_TYPE OTHER,MEM_WIDTH 128,MEM_SIZE 8192,READ_LATENCY 1" *)
+    output wire                      bram_c_clk,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:bram:1.0 BRAM_C RST" *)
+    output wire                      bram_c_rst,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:bram:1.0 BRAM_C EN" *)
+    output reg                       bram_c_en,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:bram:1.0 BRAM_C WE" *)
+    output reg  [0:0]                bram_c_we,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:bram:1.0 BRAM_C ADDR" *)
+    output reg  [$clog2(DEPTH)-1:0]  bram_c_addr,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:bram:1.0 BRAM_C DIN" *)
+    output reg  [N*DW-1:0]           bram_c_wrdata,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:bram:1.0 BRAM_C DOUT" *)
+    input  wire [N*DW-1:0]           bram_c_rddata
+);
+    wire rst = ~aresetn;
+
+    localparam signed [AW-1:0] MAXV = {{(AW-DW+1){1'b0}}, {(DW-1){1'b1}}};
+    localparam signed [AW-1:0] MINV = {{(AW-DW+1){1'b1}}, {(DW-1){1'b0}}};
+    localparam signed [AW-1:0] HALF = {{(AW-QF){1'b0}}, 1'b1, {(QF-1){1'b0}}};
+    localparam signed [DW-1:0] MAXO = {1'b0, {(DW-1){1'b1}}};
+    localparam signed [DW-1:0] MINO = {1'b1, {(DW-1){1'b0}}};
+
+    wire [N*DW-1:0] y_row;
+    wire [N-1:0]    s_row;
+
+    genvar g;
+    generate
+        for (g = 0; g < N; g = g + 1) begin : g_lane
+            wire signed [AW-1:0] x   = row_acc[g*AW +: AW];
+            wire signed [AW-1:0] rnd = x + HALF;
+            wire signed [AW-1:0] r   = qshift ? (rnd >>> QF) : x;
+            wire hi = (r > MAXV);
+            wire lo = (r < MINV);
+            assign s_row[g]          = hi | lo;
+            assign y_row[g*DW +: DW] = hi ? MAXO : (lo ? MINO : r[DW-1:0]);
+        end
+    endgenerate
+
+    assign bram_c_clk = aclk;
+    assign bram_c_rst = 1'b0;
+
+    always @(posedge aclk) begin
+        if (rst) begin
+            bram_c_en <= 1'b0;  bram_c_we <= 1'b0;  sat <= 1'b0;
+            bram_c_addr <= 0;   bram_c_wrdata <= 0;
+        end else begin
+            bram_c_en <= wb_v;
+            bram_c_we <= wb_v;
+            if (wb_v) begin
+                bram_c_addr   <= wb_addr;
+                bram_c_wrdata <= y_row;
+            end
+            if (start)                  sat <= 1'b0;
+            else if (wb_v && (|s_row))  sat <= 1'b1;
+        end
+    end
+endmodule

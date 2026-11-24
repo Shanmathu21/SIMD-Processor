@@ -1,0 +1,12 @@
+# Vivado / Vitis generated files
+vivado/
+.Xil/
+*.jou
+*.log
+*.str
+*.pb
+*.wdb
+xsim.dir/
+.metadata/
+RemoteSystemsTempFiles/
+*.zip
