@@ -118,6 +118,7 @@ scripts/   create_mm_project.tcl   project + sources + block design
 sw/        mm_accel.h   register map and mm_wr()/mm_rd() helpers
            test_8x8.c   manual 8x8 test, prints every matrix   (start here)
            main.c       64x64 test with cycle count and ARM speed-up
+           lms/         Block-LMS adaptive filter on the accelerator (see below)
 boards/    Digilent board files: zybo (original) and zybo-z7-10
 hw/        mm_system.xsa  prebuilt hardware (bitstream included) for the original Zybo
 ```
@@ -305,6 +306,27 @@ Utilization on the xc7z010 (whole system, after placement):
 | `INFO register` is not `0x4d080200` | FPGA not programmed or wrong base address: tick *Program FPGA* in the run configuration |
 | `DMA … timeout` | The program prints DMA and accelerator status registers; check buffer alignment (16 B) and sizes (multiples of 16 B) |
 
+## Block-LMS application
+
+[sw/lms/](sw/lms/) runs a Block-LMS adaptive filter where **every multiply-add runs in
+the accelerator**; the ARM only arranges samples and starts DMA transfers. Each LMS
+step is written as a matrix multiply:
+
+| Step | Maths | On the accelerator |
+|---|---|---|
+| 1 | r = Xᵀw − d | MMUL (TA): `[X ; dᵀ]ᵀ · [w ; −1]` |
+| 2 | g = X r | MMUL, same X already in BRAM |
+| 3 | w ← w − μ g | MMUL `[½I ½I −μI] · [w ; w ; g]` |
+
+- Filter length and block length can be any multiple of 8 (for example 64 or 256).
+  Blocks longer than 248 are split into sub-blocks automatically.
+- `gen_lms_data.py` makes RF test data (BPSK, 16-QAM, tones or noise through a multipath
+  channel) or takes your own MATLAB/Python samples, and writes `lms_data.h`.
+- Tested on the board: P=8/L=64 and P=16/L=256 are bit-exact with the ARM and Python
+  models, and the filter converges to the true channel.
+
+Details and steps: [sw/lms/README.md](sw/lms/README.md).
+
 ## Limits and next steps
 
 Current limits:
@@ -313,6 +335,6 @@ Current limits:
 
 Planned (from the full SIMD Block-LMS architecture):
 - Instruction memory and decoder, so a whole program (LOOP, address registers) runs in hardware.
-- Vector operations (VADD, VSUB, VMUL, VAXPY, DOT) and the Block-LMS demo.
+- Vector operations (VADD, VSUB, VMUL, VAXPY, DOT) in hardware, so LMS needs fewer DMA round trips.
 - Overlap DMA loads with computation using the BRAM ping/pong halves.
 - Exception registers (illegal opcode, address out of range) beyond the current size check.
