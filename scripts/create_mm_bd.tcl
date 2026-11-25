@@ -7,7 +7,7 @@
 #               AXI Interconnect (GP0 control), 2 x AXI SmartConnect (HP0, HP2),
 #               3 x Block Memory Generator (Matrix A / B / C BRAM),
 #               Processor System Reset, Concat (interrupts)
-#  Our blocks : ctrl_regs, stream_loader_a, stream_loader_b, sequencer,
+#  Our blocks : ctrl_regs, prog_ctrl (v2.2), stream_loader_a, stream_loader_b, sequencer,
 #               transpose_feed, pe_array_8x8, write_back, stream_unloader
 #               (module references - each is one box in the diagram)
 #
@@ -94,6 +94,7 @@ mm_bram bram_matrix_c
 # ---------------------------------------------------------------- our blocks
 foreach {cell module} {
     ctrl_regs        mm_axil_regs
+    prog_ctrl        mm_prog_ctrl
     stream_loader_a  mm_axis_loader
     stream_loader_b  mm_axis_loader
     sequencer        mm_tile_ctrl
@@ -136,7 +137,7 @@ apply_bd_automation -rule xilinx.com:bd_rule:axi4 -config {Clk_master {Auto} Clk
 set clk  [get_bd_pins processing_system7_0/FCLK_CLK0]
 set rstc [lindex [get_bd_cells -filter {VLNV =~ "*proc_sys_reset*"}] 0]
 set rstn [get_bd_pins $rstc/peripheral_aresetn]
-foreach c {stream_loader_a stream_loader_b sequencer transpose_feed pe_array_8x8 write_back stream_unloader} {
+foreach c {prog_ctrl stream_loader_a stream_loader_b sequencer transpose_feed pe_array_8x8 write_back stream_unloader} {
     connect_bd_net $clk  [get_bd_pins $c/aclk]
     connect_bd_net $rstn [get_bd_pins $c/aresetn]
 }
@@ -153,12 +154,21 @@ connect_bd_intf_net [get_bd_intf_pins write_back/BRAM_C]       [get_bd_intf_pins
 connect_bd_intf_net [get_bd_intf_pins stream_unloader/BRAM_C]  [get_bd_intf_pins bram_matrix_c/BRAM_PORTB]
 
 # ---------------------------------------------------------------- control nets
-foreach p {start dim_m dim_n dim_k a_base b_base c_base ta} { mm_net ctrl_regs/$p sequencer/$p }
-mm_net ctrl_regs/start             write_back/start
-mm_net ctrl_regs/qshift            write_back/qshift
-mm_net sequencer/busy              ctrl_regs/busy
-mm_net sequencer/done              ctrl_regs/done
-mm_net write_back/sat              ctrl_regs/sat
+# v2.2: ctrl_regs -> prog_ctrl (register mode passes through, program mode
+# takes over) -> sequencer / write_back
+foreach p {start dim_m dim_n dim_k a_base b_base c_base ta qshift} { mm_net ctrl_regs/$p prog_ctrl/r_$p }
+foreach p {start dim_m dim_n dim_k a_base b_base c_base ta} { mm_net prog_ctrl/$p sequencer/$p }
+mm_net prog_ctrl/start             write_back/start
+mm_net prog_ctrl/qshift            write_back/qshift
+mm_net sequencer/busy              prog_ctrl/seq_busy
+mm_net sequencer/done              prog_ctrl/seq_done
+mm_net write_back/sat              {ctrl_regs/sat prog_ctrl/wb_sat}
+mm_net prog_ctrl/busy              ctrl_regs/busy
+mm_net prog_ctrl/reg_done          ctrl_regs/done
+foreach p {prog_run prog_abort imem_we imem_waddr imem_wdata imem_raddr} { mm_net ctrl_regs/$p prog_ctrl/$p }
+foreach p {imem_rdata prog_running prog_done prog_fault prog_sat prog_pc exc_pc exc_cause prog_irq} {
+    mm_net prog_ctrl/$p ctrl_regs/$p
+}
 mm_net ctrl_regs/load_a_arm        stream_loader_a/load_arm
 mm_net ctrl_regs/load_a_addr       stream_loader_a/load_addr
 mm_net stream_loader_a/rows_loaded ctrl_regs/rows_a

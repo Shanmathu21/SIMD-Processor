@@ -31,6 +31,15 @@ module tb_mm_axil_regs;
     wire  [AB-1:0] a_base, b_base, c_base, load_a_addr, load_b_addr, unload_addr;
     wire  [15:0] unload_rows;
 
+    // program side (v2.2): prog_ctrl is modelled by the testbench
+    logic prog_running = 0, prog_done = 0, prog_fault = 0, prog_sat = 0, prog_irq = 0;
+    logic [7:0] prog_pc = 8'h2A, exc_pc = 8'h05;
+    logic [3:0] exc_cause = 4'd3;
+    wire  prog_run, prog_abort, imem_we;
+    wire  [7:0]  imem_waddr, imem_raddr;
+    wire  [31:0] imem_wdata;
+    wire  [31:0] imem_rdata = {24'hABCDEF, imem_raddr};   // read-back = marker + address
+
     axil_master_bfm #(.AW(12)) bfm (
         .aclk(clk), .awaddr(awaddr), .awprot(awprot), .awvalid(awvalid), .awready(awready),
         .wdata(wdata), .wstrb(wstrb), .wvalid(wvalid), .wready(wready), .bresp(bresp),
@@ -50,15 +59,26 @@ module tb_mm_axil_regs;
         .load_a_arm(load_a_arm), .load_a_addr(load_a_addr), .rows_a(rows_a),
         .load_b_arm(load_b_arm), .load_b_addr(load_b_addr), .rows_b(rows_b),
         .unload_go(unload_go), .unload_addr(unload_addr), .unload_rows(unload_rows),
-        .unload_busy(unload_busy), .irq(irq));
+        .unload_busy(unload_busy),
+        .prog_run(prog_run), .prog_abort(prog_abort),
+        .imem_we(imem_we), .imem_waddr(imem_waddr), .imem_wdata(imem_wdata),
+        .imem_raddr(imem_raddr), .imem_rdata(imem_rdata),
+        .prog_running(prog_running), .prog_done(prog_done), .prog_fault(prog_fault),
+        .prog_sat(prog_sat), .prog_pc(prog_pc), .exc_pc(exc_pc), .exc_cause(exc_cause),
+        .prog_irq(prog_irq), .irq(irq));
 
     // pulse counters
-    int n_start = 0, n_arm = 0, n_armb = 0, n_go = 0;
+    int n_start = 0, n_arm = 0, n_armb = 0, n_go = 0, n_run = 0, n_abort = 0, n_imem = 0;
+    logic [7:0]  last_wa;
+    logic [31:0] last_wd;
     always @(posedge clk) begin
         if (start)     n_start <= n_start + 1;
         if (load_a_arm) n_arm  <= n_arm + 1;
         if (load_b_arm) n_armb <= n_armb + 1;
         if (unload_go) n_go    <= n_go + 1;
+        if (prog_run)   n_run   <= n_run + 1;
+        if (prog_abort) n_abort <= n_abort + 1;
+        if (imem_we) begin n_imem <= n_imem + 1;  last_wa <= imem_waddr;  last_wd <= imem_wdata; end
     end
 
     int errors = 0, checks = 0;
@@ -181,6 +201,53 @@ module tb_mm_axil_regs;
         bfm.write(CTRL, 1);
         repeat (2) @(negedge clk);
         chk("64x64x64 accepted", n_start, 2);
+
+        // ---- v2.2 program mode: instruction memory window and program registers
+        rd_chk("IMEM_DEPTH", 12'h064, 64);
+        bfm.write(12'h414, 32'hA012_3456);                   // IMEM[5]
+        repeat (2) @(negedge clk);
+        chk("IMEM write -> 1 imem_we pulse", n_imem, 1);
+        chk("imem_waddr", last_wa, 5);
+        chk("imem_wdata", last_wd, 32'hA012_3456);
+        rd_chk("IMEM[5] read-back path", 12'h414, 32'hABCD_EF05);
+        rd_chk("IMEM beyond IDEPTH reads 0", 12'h500, 0);
+        bfm.write(12'h500, 32'h1);                           // IMEM[64]: out of range
+        repeat (2) @(negedge clk);
+        chk("IMEM write beyond IDEPTH ignored", n_imem, 1);
+        prog_running = 1;
+        bfm.write(12'h400, 32'h1000_0000);
+        repeat (2) @(negedge clk);
+        chk("IMEM write ignored while running", n_imem, 1);
+        prog_running = 0;
+        bfm.write(12'h110, 32'd200);                         // no alias onto DIM_M (0x10)
+        rd_chk("0x110 does not alias DIM_M", DIM_M, 64);
+
+        bfm.write(12'h050, 1);                               // PROG_CTRL.RUN
+        repeat (2) @(negedge clk);
+        chk("RUN -> 1 prog_run pulse", n_run, 1);
+        rd_chk("RUN clears CYCLES", CYCLES, 0);
+        busy = 1;
+        bfm.write(12'h050, 1);
+        repeat (2) @(negedge clk);
+        chk("RUN ignored while busy", n_run, 1);
+        busy = 0;
+        bfm.write(12'h050, 2);                               // PROG_CTRL.ABORT
+        repeat (2) @(negedge clk);
+        chk("ABORT -> 1 prog_abort pulse", n_abort, 1);
+        chk("ABORT does not start", n_run, 1);
+
+        prog_done = 1;  prog_sat = 1;
+        rd_chk("PROG_STATUS (DONE, SAT)", 12'h054, 32'hA);
+        rd_chk("PROG_PC",   12'h058, 32'h2A);
+        rd_chk("EXC_CAUSE", 12'h05C, 3);
+        rd_chk("EXC_PC",    12'h060, 5);
+        bfm.write(IRQ_STAT, 1);
+        @(negedge clk);
+        chk("irq low before prog_irq", irq, 0);
+        prog_irq = 1;  @(negedge clk);  prog_irq = 0;
+        @(negedge clk);
+        chk("prog_irq raises the interrupt", irq, 1);
+        bfm.write(IRQ_STAT, 1);
 
         if (errors == 0) $display("RESULT: PASS  (%0d checks)", checks);
         else             $display("RESULT: FAIL  (%0d errors / %0d checks)", errors, checks);

@@ -45,6 +45,7 @@
 #define SIMD_EV_LOAD_A  (1u << 1)   /* A load complete                 */
 #define SIMD_EV_LOAD_B  (1u << 2)   /* B load complete                 */
 #define SIMD_EV_UNLOAD  (1u << 3)   /* C unload complete, cache clean  */
+#define SIMD_EV_PROG    (1u << 4)   /* program reached END or faulted  (v2.2) */
 #define SIMD_EV_LOAD    (SIMD_EV_LOAD_A | SIMD_EV_LOAD_B)
 
 /* ---------------------------------------------------------------- return codes */
@@ -58,6 +59,8 @@
 #define SIMD_E_LOADCOUNT  -7        /* loader received a different number of rows    */
 #define SIMD_E_BUSY       -8        /* accelerator or unloader still busy            */
 #define SIMD_E_ARG        -9        /* bad argument (rows, alignment)                */
+#define SIMD_E_FAULT     -10        /* program stopped with an exception (v2.2)      */
+#define SIMD_E_NOPROG    -11        /* bitstream has no program mode (v2)            */
 
 /* one multiply  C(m x n) = A(m x k) * B(k x n); rows are BRAM rows (0..511) */
 typedef struct {
@@ -66,9 +69,21 @@ typedef struct {
     uint32_t opt;                   /* MM_OPT_Q15 and/or MM_OPT_TA            */
 } simd_mmul_t;
 
+/* result of the last program (v2.2) */
+typedef struct {
+    uint32_t status;                /* PROG_STATUS: MM_PS_*                   */
+    uint32_t pc;                    /* PC when it stopped                     */
+    uint32_t cause;                 /* EXC_* (simd_isa.h), 0 if no fault      */
+    uint32_t exc_pc;                /* address of the faulting instruction    */
+    uint32_t cycles;                /* clocks from RUN to END / fault         */
+} simd_prog_result_t;
+
 typedef struct {
     uint32_t irq_done, irq_load_a, irq_load_b, irq_unload;  /* interrupts taken   */
-    uint32_t mmul_count;            /* multiplies completed                   */
+    uint32_t irq_prog;              /* program END / fault interrupts         */
+    uint32_t mmul_count;            /* register-mode multiplies completed     */
+    uint32_t prog_count;            /* programs that reached END              */
+    uint32_t prog_faults;           /* programs that stopped with a fault     */
     uint32_t sat_count;             /* multiplies that saturated              */
     uint64_t pe_cycles;             /* sum of CYCLES over all multiplies      */
     uint32_t last_cycles;           /* CYCLES of the last multiply            */
@@ -87,6 +102,15 @@ int  simd_wait(uint32_t events, uint32_t timeout_us);   /* 0 = wait forever */
 int  simd_load(int mat, const int16_t *buf, int rows, int bram_row);
 int  simd_unload(int16_t *buf, int rows, int bram_row);
 int  simd_mmul(const simd_mmul_t *op);
+
+/* program mode (v2.2): needs the v2.2 bitstream */
+int  simd_prog_supported(void);                         /* instruction words, 0 = none */
+int  simd_prog_load(const uint32_t *code, int words);   /* writes + verifies IMEM      */
+int  simd_prog_start(void);                             /* RUN; then simd_wait(SIMD_EV_PROG) */
+int  simd_prog_run(uint32_t timeout_us);                /* start + wait                */
+void simd_prog_abort(void);                             /* stops after the current instruction */
+void simd_prog_result(simd_prog_result_t *r);           /* status of the last program  */
+const char *simd_exc_name(uint32_t cause);
 
 void        simd_get_stats(simd_stats_t *s);
 void        simd_reset_stats(void);

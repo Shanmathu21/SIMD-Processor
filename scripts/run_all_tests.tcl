@@ -10,6 +10,7 @@ set tbs {
     tb_mm_axis_unloader
     tb_mm_axil_regs
     tb_mm_accel_system
+    tb_mm_prog_system
 }
 set proj    [current_project]
 set simlog  [file join [get_property DIRECTORY $proj] "[get_property NAME $proj].sim" sim_1 behav xsim simulate.log]

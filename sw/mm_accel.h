@@ -48,6 +48,19 @@
 #define MM_INFO            0x44u   /* 0x4D080200 = 'M', N=8, depth 512      */
 #define MM_LOAD_B_COUNT    0x48u
 #define MM_HWCFG           0x4Cu   /* {clock MHz[31:16], version[15:8]}     */
+/* v2.2 program mode (instruction set: simd_isa.h) */
+#define MM_PROG_CTRL       0x50u   /* W   bit0 RUN, bit1 ABORT              */
+#define MM_PROG_STATUS     0x54u   /* R   MM_PS_*                           */
+#define MM_PROG_PC         0x58u
+#define MM_EXC_CAUSE       0x5Cu   /* EXC_* in simd_isa.h                   */
+#define MM_EXC_PC          0x60u
+#define MM_IMEM_DEPTH      0x64u   /* words of instruction memory, 0 = v2   */
+#define MM_IMEM            0x400u  /* + 4*i                                 */
+
+#define MM_PS_RUNNING      (1u << 0)
+#define MM_PS_DONE         (1u << 1)
+#define MM_PS_FAULT        (1u << 2)
+#define MM_PS_SAT          (1u << 3)
 
 #define MM_ST_BUSY         (1u << 0)
 #define MM_ST_DONE         (1u << 1)
