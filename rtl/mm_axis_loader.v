@@ -10,6 +10,9 @@
 // One 128-bit beat = one BRAM row = 8 int16 values (element 0 in [15:0]).
 //   load_arm (pulse) : write pointer <= load_addr, rows_loaded <= 0
 // Every beat is written at the pointer, then the pointer increments.
+// v2.7: load_done pulses for one clock after the beat with TLAST (the end of
+// one DMA transfer) has been written into the BRAM; prog_ctrl counts it as
+// event 6 (loader A) or 7 (loader B) for the WAIT instruction.
 // The stream is always accepted (a BRAM takes one row every clock).
 // ============================================================================
 module mm_axis_loader #(
@@ -27,6 +30,7 @@ module mm_axis_loader #(
     input  wire                      load_arm,
     input  wire [$clog2(DEPTH)-1:0]  load_addr,
     output reg  [15:0]               rows_loaded,
+    output reg                       load_done,   // v2.7: transfer finished
     // ---------------- AXI-Stream slave (from AXI DMA M_AXIS_MM2S)
     input  wire [N*DW-1:0]           s_axis_tdata,
     input  wire [N*DW/8-1:0]         s_axis_tkeep,
@@ -54,6 +58,7 @@ module mm_axis_loader #(
     wire rst = ~aresetn;
 
     reg  [AB-1:0] ptr;
+    reg           last_q;                // the TLAST beat is being written now
     wire          beat = s_axis_tvalid & s_axis_tready;
 
     assign s_axis_tready = aresetn;
@@ -63,9 +68,12 @@ module mm_axis_loader #(
     always @(posedge aclk) begin
         if (rst) begin
             ptr <= {AB{1'b0}};  rows_loaded <= 16'd0;
+            last_q <= 1'b0;  load_done <= 1'b0;
             bram_en <= 1'b0;  bram_we <= 1'b0;  bram_addr <= 0;  bram_wrdata <= 0;
         end else begin
             bram_en <= 1'b0;  bram_we <= 1'b0;
+            last_q    <= 1'b0;
+            load_done <= last_q;            // one clock after the BRAM write
             if (load_arm) begin
                 ptr         <= load_addr;
                 rows_loaded <= 16'd0;
@@ -74,6 +82,7 @@ module mm_axis_loader #(
                 bram_addr   <= ptr;   bram_wrdata <= s_axis_tdata;
                 ptr         <= ptr + 1'b1;
                 rows_loaded <= rows_loaded + 16'd1;
+                last_q      <= s_axis_tlast;
             end
         end
     end

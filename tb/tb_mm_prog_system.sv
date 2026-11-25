@@ -1,6 +1,6 @@
 `timescale 1ns/1ps
 // ============================================================================
-// tb_mm_prog_system (v2.2 / v2.4) - program mode through the whole PL datapath
+// tb_mm_prog_system (v2.2 / v2.4 / v2.5 / v2.7) - program mode through the whole PL datapath
 //
 // Same set-up as tb_mm_accel_system (BFMs for the PS and the DMAs), but the
 // multiplies are run by a PROGRAM in the instruction memory:
@@ -20,6 +20,21 @@
 //   9  MOV exceptions: same memory, scalar memory, flags, 0 slots,
 //      destination / source past the end, more than 64 slots
 //  10  two programs resident: RUN at PROG_ENTRY, entry beyond IMEM faults
+//  v2.5 (vector lanes on PE row 0):
+//  11  VADD, VSUB, VMUL, VAXPY bit-exact, shared port, in place, throughput,
+//      vector exceptions
+//  12  MMUL -> VADD -> MMUL in one program (PE row 0 switches roles)
+//  v2.7 (LOOP, WAIT, SIGNAL, PP):
+//  13  LOOP + SIGNAL: 5 passes, 5 signals, the program keeps running
+//  14  nested loops: shared end address, different ends, 4 levels
+//  15  streaming: 4 chunks, each WAITs for its DMA load (event 6), MMUL and
+//      MOV with PP alternate between the BRAM halves, SIGNAL frees a half,
+//      the testbench loads chunk k after SIGNAL k-2 (ping/pong)
+//  16  WAIT blocks until the ARM event, events are counters
+//  17  exceptions: WAIT timeout, 5th nested LOOP, count 0, end before the
+//      LOOP, inner loop past the outer end, event > 7, ABORT during a WAIT
+//  18  v2.5 + v2.7: a VADD with PP inside a streamed loop (the vector
+//      lanes follow the ping/pong halves like MMUL and MOV)
 // ============================================================================
 module tb_mm_prog_system;
     localparam int N = 8, DW = 16, DEPTH = 512, RW = 128, MAXE = 64*64, NJ = 4;
@@ -31,10 +46,14 @@ module tb_mm_prog_system;
                             LOAD_B_COUNT = 12'h48, HWCFG = 12'h4C,
                             PROG_CTRL = 12'h50, PROG_STATUS = 12'h54, PROG_PC = 12'h58,
                             EXC_CAUSE = 12'h5C, EXC_PC = 12'h60, IMEM_DEPTH = 12'h64,
-                            PROG_ENTRY = 12'h68, IMEM = 12'h400;
+                            PROG_ENTRY = 12'h68, EVENT = 12'h6C, SIG_FLAGS = 12'h70,
+                            SIG_COUNT = 12'h74, IMEM = 12'h400;
     // instruction set (mm_prog_ctrl.v)
-    localparam int OP_TRAP = 0, OP_END = 1, OP_CFG = 2, OP_MOV = 4, OP_SETS = 3, OP_VADD = 5, OP_VSUB = 6, OP_VMUL = 7, OP_VAXPY = 8, OP_VPERM = 9, OP_MMUL = 10;
-    localparam int F_Q15 = 1, F_TA = 2, F_ACC = 4;
+    localparam int OP_TRAP = 0, OP_END = 1, OP_CFG = 2, OP_MOV = 4, OP_SETS = 3, OP_VADD = 5, OP_VSUB = 6, OP_VMUL = 7, OP_VAXPY = 8, OP_VPERM = 9, OP_MMUL = 10,
+                   OP_LOOP = 12, OP_WAIT = 13, OP_SIGNAL = 14;
+    localparam int F_Q15 = 1, F_TA = 2, F_ACC = 4, F_PP = 8;
+    localparam int PP_A = 1, PP_B = 2, PP_C = 4, EV_LOAD_A = 6;
+    localparam int EXC_LOOP = 6, EXC_TIMEOUT = 7;
     localparam int MEM_A = 0, MEM_B = 1, MEM_C = 2, MEM_S = 3;
     // EXC_PC is the register offset above, so the PC-overflow cause is EXC_PC_OVF
     localparam int EXC_ILLEGAL = 1, EXC_OPERAND = 2, EXC_SIZE = 3, EXC_PC_OVF = 4, EXC_ABORT = 5;
@@ -122,6 +141,20 @@ module tb_mm_prog_system;
     function automatic logic [31:0] i_mov(input int dst_mem, input int dst_row,
                                           input int src_mem, input int src_row, input int rows);
         i_mov = enc(OP_MOV, 0, opnd(dst_mem, dst_row), opnd(src_mem, src_row), rows / N);
+    endfunction
+    // v2.7
+    function automatic logic [31:0] i_mov_pp(input int dst_mem, input int dst_row,
+                                             input int src_mem, input int src_row, input int rows);
+        i_mov_pp = enc(OP_MOV, F_PP, opnd(dst_mem, dst_row), opnd(src_mem, src_row), rows / N);
+    endfunction
+    function automatic logic [31:0] i_loop(input int count, input int end_pc, input int ppmask);
+        i_loop = enc(OP_LOOP, ppmask, count, end_pc, 0);
+    endfunction
+    function automatic logic [31:0] i_wait(input int ev, input int tmo1024);
+        i_wait = enc(OP_WAIT, 0, ev, (tmo1024 >> 8) & 8'hFF, tmo1024 & 8'hFF);
+    endfunction
+    function automatic logic [31:0] i_signal(input int n);
+        i_signal = enc(OP_SIGNAL, 0, n, 0, 0);
     endfunction
 
     // v2.5 vector instructions: RD = destination, RS1 = x, RS2 = y
@@ -266,11 +299,50 @@ module tb_mm_prog_system;
         int cyc, i0 = n_irq, e0 = errors;
         load_prog();
         run_prog(ps, cyc);
-        chk({name, ": PROG_STATUS = FAULT"}, ps, 32'h4);
+        chk({name, ": PROG_STATUS = FAULT"}, ps & 32'h1F, 32'h4);   // bits 7:5 = loop depth
         bfm.read(EXC_CAUSE, v);  chk({name, ": EXC_CAUSE"}, v, cause);
         bfm.read(EXC_PC, v);     chk({name, ": EXC_PC"}, v, pc);
         chk({name, ": one interrupt"}, n_irq - i0, 1);
         if (errors == e0) $display("  PASS  %-44s cause %0d at pc %0d", name, cause, pc);
+    endtask
+
+    // v2.7: start a program without waiting (SIGNALs raise the interrupt on the way)
+    task automatic start_prog();
+        bfm.write(IRQ_STAT, 1);
+        bfm.write(IRQ_EN, 1);
+        bfm.write(PROG_CTRL, 1);
+    endtask
+
+    // wait for END / fault: clear the interrupt first, then look at PROG_STATUS
+    task automatic wait_end(output logic [31:0] ps, output int cyc);
+        int t = 0;
+        forever begin
+            while (!irq && t < 2000000) begin @(negedge clk); t++; end
+            bfm.write(IRQ_STAT, 1);
+            bfm.read(PROG_STATUS, ps);
+            if (!ps[0] || t >= 2000000) break;
+        end
+        if (ps[0]) $display("  FAIL  program still running (timeout)");
+        bfm.read(CYCLES, v);
+        cyc = v;
+    endtask
+
+    task automatic run_to_end(output logic [31:0] ps, output int cyc);
+        start_prog();
+        wait_end(ps, cyc);
+    endtask
+
+    // poll SIG_COUNT until it reaches n
+    task automatic wait_sig(input int n);
+        int t = 0;
+        do begin bfm.read(SIG_COUNT, v); t++; end while (v < n && t < 50000);
+        if (v < n) begin errors++; $display("  FAIL  SIG_COUNT stayed at %0d, waited for %0d", v, n); end
+    endtask
+
+    // chunk k (EXP[k], 16 rows) -> Matrix A at 'row' through DMA 0 (counts as event 6)
+    task automatic load_chunk(input int k, input int row);
+        for (int i = 0; i < 16*N; i++) DA[i] = EXP[k][i];
+        dma_load_ab(row, 16*N, 0, 0);
     endtask
 
     // ------------------------------------------------------------ test
@@ -595,6 +667,164 @@ module tb_mm_prog_system;
         check_c("12b: VADD on the MMUL result",       1, 128, 16, 16);
         check_c("12c: MMUL after the vector op",      0, 192, 16, 16);
         if (errors == e0) $display("  PASS  12: PE row 0 switches MMUL -> lanes -> MMUL, %0d cycles", cyc);
+
+        // ==================================================== v2.7: LOOP, WAIT, SIGNAL, PP
+        // ---------------------------------------------------- 13: LOOP + SIGNAL
+        e0 = errors;
+        P = {i_loop(5, 1, 0), i_signal(0), i_end()};
+        load_prog();
+        run_to_end(ps, cyc);
+        chk("13: PROG_STATUS = DONE, loop depth 0", ps & 32'hFF, 32'h2);
+        bfm.read(SIG_COUNT, v);  chk("13: 5 passes -> SIG_COUNT 5", v, 5);
+        bfm.read(SIG_FLAGS, v);  chk("13: SIG_FLAGS bit 0", v, 32'h1);
+        bfm.write(SIG_FLAGS, 1);
+        bfm.read(SIG_FLAGS, v);  chk("13: SIG_FLAGS W1C", v, 0);
+        bfm.read(PROG_PC, v);    chk("13: stopped at END", v, 2);
+        if (errors == e0) $display("  PASS  13: LOOP 5 x SIGNAL, program kept running, %0d cycles", cyc);
+
+        // ---------------------------------------------------- 14: nested loops
+        e0 = errors;
+        P = {i_loop(3, 2, 0), i_loop(4, 2, 0), i_signal(1), i_end()};          // same end address
+        load_prog();
+        run_to_end(ps, cyc);
+        bfm.read(SIG_COUNT, v);  chk("14a: 3 x 4 passes, shared end", v, 12);
+        P = {i_loop(2, 4, 0), i_signal(2), i_loop(3, 3, 0), i_signal(3), i_signal(4), i_end()};
+        load_prog();
+        run_to_end(ps, cyc);
+        bfm.read(SIG_COUNT, v);  chk("14b: 2 x (1 + 3 + 1) signals", v, 10);
+        bfm.read(SIG_FLAGS, v);  chk("14b: SIG_FLAGS bits 2, 3, 4", v, 32'h1C);
+        P = {i_loop(2, 4, 0), i_loop(2, 4, 0), i_loop(2, 4, 0), i_loop(2, 4, 0), i_signal(0), i_end()};
+        load_prog();
+        run_to_end(ps, cyc);
+        bfm.read(SIG_COUNT, v);  chk("14c: 4 levels, 2^4 passes", v, 16);
+        chk("14c: DONE, depth back to 0", ps & 32'hFF, 32'h2);
+        if (errors == e0) $display("  PASS  14: nested loops (shared end, different ends, 4 levels)");
+
+        // ---------------------------------------------------- 15: streaming with ping/pong
+        // C[0|256] = A[0|256] * I (integer) and C[128|384] <- A[0|256]: on every second
+        // pass A and C use the upper half. Each pass WAITs for its DMA load (event 6).
+        e0 = errors;
+        for (int i = 0; i < 64; i++) DB[i] = (i / N == i % N) ? 1 : 0;        // 8x8 identity
+        dma_load_ab(0, 0, 504, 64);                                          // -> B rows 504..511
+        for (int k = 0; k < 4; k++)
+            for (int i = 0; i < 16*N; i++) EXP[k][i] = rnd(-32768, 32767);
+        bfm.write(EVENT, 32'h0000_FF00);                                     // clear all events
+        bfm.read(EVENT, v);  chk("15: events cleared", v, 0);
+        P = {i_cfg(16, 8, 8),                                  // 0
+             i_loop(4, 5, PP_A | PP_C),                        // 1: 4 chunks, A and C ping/pong
+             i_wait(EV_LOAD_A, 0),                             // 2: chunk loaded?
+             i_mmul(F_PP, 0, 0, 504),                          // 3: C[0|256] = A[0|256] * I
+             i_mov_pp(MEM_C, 128, MEM_A, 0, 16),               // 4: C[128|384] <- A[0|256]
+             i_signal(0),                                      // 5: this half of A is free
+             i_end()};                                         // 6
+        load_prog();
+        load_chunk(0, 0);                                      // before RUN: event 6 = 1
+        start_prog();
+        load_chunk(1, 256);                                    // other half, while chunk 0 runs
+        for (int k = 2; k < 4; k++) begin
+            wait_sig(k - 1);                                   // chunk k-2 is done with this half
+            load_chunk(k, (k & 1) * 256);
+        end
+        wait_end(ps, cyc);
+        chk("15: PROG_STATUS = DONE", ps & 32'hFF, 32'h2);
+        bfm.read(SIG_COUNT, v);  chk("15: 4 chunks signalled", v, 4);
+        bfm.read(EVENT, v);      chk("15: all 4 load events taken", v[27:24], 0);
+        check_c("15a: chunk 2, MMUL into C[0]",   2, 0,   16, N);
+        check_c("15b: chunk 3, MMUL into C[256]", 3, 256, 16, N);
+        check_c("15c: chunk 2, MOV into C[128]",  2, 128, 16, N);
+        check_c("15d: chunk 3, MOV into C[384]",  3, 384, 16, N);
+        if (errors == e0) $display("  PASS  15: 4-chunk stream, WAIT on DMA, PP halves, %0d cycles", cyc);
+
+        // ---------------------------------------------------- 16: WAIT on an ARM event
+        e0 = errors;
+        bfm.write(EVENT, 32'h0000_FF00);
+        P = {i_wait(5, 0), i_signal(7), i_end()};
+        load_prog();
+        start_prog();
+        repeat (300) @(negedge clk);
+        bfm.read(PROG_STATUS, v);  chk("16: RUNNING + WAITING", v & 32'h13, 32'h11);
+        bfm.read(SIG_COUNT, v);    chk("16: nothing signalled yet", v, 0);
+        bfm.write(EVENT, 32'h0000_0020);                       // event 5 + 1
+        wait_end(ps, cyc);
+        chk("16: DONE after the event", ps & 32'h7, 32'h2);
+        bfm.read(SIG_FLAGS, v);    chk("16: SIG_FLAGS bit 7", v, 32'h80);
+        // events count: two before RUN satisfy two WAITs
+        bfm.write(EVENT, 32'h0000_0020);
+        bfm.write(EVENT, 32'h0000_0020);
+        bfm.read(EVENT, v);        chk("16: event 5 counted twice", v[23:20], 2);
+        P = {i_wait(5, 0), i_wait(5, 0), i_end()};
+        load_prog();
+        run_to_end(ps, cyc);
+        chk("16: two WAITs passed", ps & 32'h7, 32'h2);
+        bfm.read(EVENT, v);        chk("16: event 5 used up", v[23:20], 0);
+        if (errors == e0) $display("  PASS  16: WAIT blocks until the event, events are counters");
+
+        // ---------------------------------------------------- 17: v2.7 exceptions
+        bfm.write(EVENT, 32'h0000_FF00);
+        P = {i_wait(4, 1), i_end()};
+        expect_fault("17a: WAIT timeout (1024 clocks)", EXC_TIMEOUT, 0);
+        P = {i_loop(2, 5, 0), i_loop(2, 5, 0), i_loop(2, 5, 0), i_loop(2, 5, 0), i_loop(2, 5, 0),
+             i_signal(0), i_end()};
+        expect_fault("17b: fifth nested LOOP", EXC_LOOP, 4);
+        P = {i_loop(0, 1, 0), i_signal(0), i_end()};
+        expect_fault("17c: LOOP count 0", EXC_SIZE, 0);
+        P = {i_cfg(8, 8, 8), i_loop(2, 1, 0), i_end()};
+        expect_fault("17d: LOOP end not after the LOOP", EXC_OPERAND, 1);
+        P = {i_loop(2, 2, 0), i_loop(2, 3, 0), i_signal(0), i_signal(1), i_end()};
+        expect_fault("17e: inner loop ends after the outer", EXC_LOOP, 1);
+        P = {enc(OP_WAIT, 0, 9, 0, 0), i_end()};
+        expect_fault("17f: WAIT for event 9", EXC_OPERAND, 0);
+        begin
+            e0 = errors;  i0 = n_irq;
+            P = {i_wait(3, 0), i_end()};
+            load_prog();
+            start_prog();
+            repeat (200) @(negedge clk);
+            bfm.write(PROG_CTRL, 2);                           // ABORT while waiting
+            wait_end(ps, cyc);
+            chk("17g: PROG_STATUS = FAULT", ps & 32'h1F, 32'h4);
+            bfm.read(EXC_CAUSE, v);  chk("17g: EXC_CAUSE = ABORT", v, EXC_ABORT);
+            bfm.read(EXC_PC, v);     chk("17g: EXC_PC = the WAIT", v, 0);
+            if (errors == e0) $display("  PASS  %-44s cause 5 at pc 0", "17g: ABORT during a WAIT");
+        end
+        bfm.write(EVENT, 32'h0000_FF00);
+
+        // ---------------------------------------------------- 18: v2.5 + v2.7: vector op in a stream
+        // C[0|256] = A[0|256] + B[0] with VADD + PP: the lanes on PE row 0 follow the
+        // ping/pong halves like MMUL and MOV. Chunk k is loaded after SIGNAL k-2.
+        e0 = errors;
+        for (int i = 0; i < 16*N; i++) DB[i] = rnd(-15000, 15000);
+        dma_load_ab(0, 0, 0, 16*N);                                         // y -> B rows 0..15
+        for (int k = 0; k < 4; k++)
+            for (int i = 0; i < 16*N; i++) EXP[k][i] = rnd(-15000, 15000);  // no saturation
+        bfm.write(EVENT, 32'h0000_FF00);
+        P = {i_cfg(16, 8, 8),                                       // 0: 16 x 8 = 16 rows
+             i_loop(4, 4, PP_A | PP_C),                             // 1: 4 chunks, A and C ping/pong
+             i_wait(EV_LOAD_A, 0),                                  // 2: chunk loaded?
+             i_vec(OP_VADD, F_PP, MEM_C, 0, MEM_A, 0, MEM_B, 0),    // 3: C[0|256] = A[0|256] + y
+             i_signal(0),                                           // 4: this half of A is free
+             i_end()};                                              // 5
+        load_prog();
+        s0 = n_seq_start;
+        load_chunk(0, 0);
+        start_prog();
+        load_chunk(1, 256);
+        for (int k = 2; k < 4; k++) begin
+            wait_sig(k - 1);
+            load_chunk(k, (k & 1) * 256);
+        end
+        wait_end(ps, cyc);
+        chk("18: PROG_STATUS = DONE, no SAT, depth 0", ps & 32'hFF, 32'h2);
+        chk("18: no sequencer start (lanes only)", n_seq_start - s0, 0);
+        bfm.read(SIG_COUNT, v);  chk("18: 4 chunks signalled", v, 4);
+        for (int i = 0; i < 16*N; i++) begin
+            EXP[0][i] = vref(1, 0, 0, EXP[2][i], DB[i]);            // chunk 2 (even pass) -> C[0]
+            EXP[1][i] = vref(1, 0, 0, EXP[3][i], DB[i]);            // chunk 3 (odd pass)  -> C[256]
+        end
+        check_c("18a: chunk 2 + y, even pass -> C[0]",  0, 0,   16, N);
+        check_c("18b: chunk 3 + y, odd pass -> C[256]", 1, 256, 16, N);
+        if (errors == e0) $display("  PASS  18: VADD with PP in a 4-chunk stream, %0d cycles", cyc);
+        bfm.write(EVENT, 32'h0000_FF00);
 
         if (errors == 0) $display("RESULT: PASS  (%0d checks)", checks);
         else             $display("RESULT: FAIL  (%0d errors / %0d checks)", errors, checks);

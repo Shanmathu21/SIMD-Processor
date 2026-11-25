@@ -25,16 +25,24 @@
 //  0x40    CYCLES        R       clock cycles of the last multiply
 //  0x44    INFO          R       {8'h4D, N, DEPTH[15:0]}
 //  0x48    LOAD_B_COUNT  R       rows received by the B loader since LOAD_B_ADDR was written
-//  0x4C    HWCFG         R       {CLK_MHZ[15:0], 8'd2 (version), 8'd5 (minor: v2.5)}
-//                                (minor 0 = v2 / v2.2, 4 = MOV + PROG_ENTRY, 5 = vector lanes)
+//  0x4C    HWCFG         R       {CLK_MHZ[15:0], 8'd2 (version), 8'd7 (minor: v2.7)}
+//                                (minor 0 = v2 / v2.2, 4 = MOV + PROG_ENTRY, 5 = vector lanes,
+//                                 7 = loops / events, on top of the vector lanes)
 //  ---- v2.2: program mode (see mm_prog_ctrl.v for the instruction set)
 //  0x50    PROG_CTRL     W       bit0 RUN program from address 0, bit1 ABORT
-//  0x54    PROG_STATUS   R       bit0 RUNNING, bit1 DONE, bit2 FAULT, bit3 SAT
+//  0x54    PROG_STATUS   R       bit0 RUNNING, bit1 DONE, bit2 FAULT, bit3 SAT,
+//                                bit4 WAITING (in a WAIT), bits 7:5 loop depth (v2.7)
 //  0x58    PROG_PC       R       current program counter
-//  0x5C    EXC_CAUSE     R       0 none, 1 illegal, 2 operand, 3 size, 4 PC, 5 abort
+//  0x5C    EXC_CAUSE     R       0 none, 1 illegal, 2 operand, 3 size, 4 PC, 5 abort,
+//                                6 loop, 7 timeout (v2.7)
 //  0x60    EXC_PC        R       address of the faulting instruction
 //  0x64    IMEM_DEPTH    R       number of instruction words (0 on v2 = no program mode)
 //  0x68    PROG_ENTRY    RW      first instruction executed by RUN (v2.4, reset 0)
+//  0x6C    EVENT         RW      v2.7: W bits 7:0 add 1 to events 0-7, bits 15:8 clear them;
+//                                R = 8 x 4-bit event counters (event i in bits 4i+3:4i);
+//                                events 6 / 7 also count finished DMA loads into A / B
+//  0x70    SIG_FLAGS     R/W1C   v2.7: bit n set by SIGNAL n
+//  0x74    SIG_COUNT     R       v2.7: SIGNALs since RUN
 //  0x400 + 4*i  IMEM[i]  RW      instruction memory (writes ignored while a program runs)
 //
 // v2: one DMA + one loader per matrix (A on HP0, B on HP2), so A and B load
@@ -44,7 +52,7 @@
 // multiple of N, above 255, or a matrix does not fit in its BRAM.
 // START and RUN are ignored while a multiply or a program is running (busy).
 // The interrupt (IRQ_STAT bit0) is raised by a register-mode DONE / ERR and
-// by a program END or fault; PROG_STATUS tells which.
+// by a program END, fault or SIGNAL (v2.7); PROG_STATUS / SIG_FLAGS tell which.
 // ============================================================================
 (* use_dsp = "no" *)
 module mm_axil_regs #(
@@ -109,6 +117,14 @@ module mm_axil_regs #(
     output reg                            prog_run,
     output reg                            prog_abort,
     output wire [7:0]                     prog_entry,
+    output reg  [7:0]                     ev_inc,       // v2.7, 1-clock pulses
+    output reg  [7:0]                     ev_clr,
+    output reg  [7:0]                     sig_clr,
+    input  wire [31:0]                    ev_count,
+    input  wire [7:0]                     sig_flags,
+    input  wire [15:0]                    sig_count,
+    input  wire                           prog_waiting,
+    input  wire [2:0]                     loop_depth,
     output reg                            imem_we,
     output reg  [7:0]                     imem_waddr,
     output reg  [31:0]                    imem_wdata,
@@ -199,6 +215,7 @@ module mm_axil_regs #(
             start <= 1'b0;  load_a_arm <= 1'b0;  load_b_arm <= 1'b0;  unload_go <= 1'b0;
             prog_run <= 1'b0;  prog_abort <= 1'b0;
             imem_we <= 1'b0;  imem_waddr <= 8'd0;  imem_wdata <= 32'd0;
+            ev_inc <= 8'd0;  ev_clr <= 8'd0;  sig_clr <= 8'd0;
             r_m <= 32'd8;  r_n <= 32'd8;  r_k <= 32'd8;
             r_abase <= 0;  r_bbase <= 0;  r_cbase <= 0;  r_opt <= 32'd1;
             r_lbaddr <= 0;  r_laddr <= 0;  r_uaddr <= 0;  r_urows <= 0;
@@ -208,6 +225,7 @@ module mm_axil_regs #(
         end else begin
             start <= 1'b0;  load_a_arm <= 1'b0;  load_b_arm <= 1'b0;  unload_go <= 1'b0;
             prog_run <= 1'b0;  prog_abort <= 1'b0;  imem_we <= 1'b0;
+            ev_inc <= 8'd0;  ev_clr <= 8'd0;  sig_clr <= 8'd0;
 
             // wait for the 2-stage config check to see the last write
             if (wr_hs)               cfg_settle <= 2'd3;
@@ -266,6 +284,11 @@ module mm_axil_regs #(
                         if (s_axi_wdata[1]) prog_abort <= 1'b1;
                     end
                     6'h1A: r_entry <= s_axi_wdata[7:0];             // PROG_ENTRY
+                    6'h1B: begin                                    // EVENT
+                        ev_inc <= s_axi_wdata[7:0];
+                        ev_clr <= s_axi_wdata[15:8];
+                    end
+                    6'h1C: sig_clr <= s_axi_wdata[7:0];             // SIG_FLAGS W1C
                     default: ;
                 endcase
             end else if (s_axi_bvalid && s_axi_bready) begin
@@ -319,13 +342,17 @@ module mm_axil_regs #(
                     6'h10: s_axi_rdata <= r_cycles;
                     6'h11: s_axi_rdata <= {8'h4D, INFO_N, INFO_D};
                     6'h12: s_axi_rdata <= {16'd0, rows_b};
-                    6'h13: s_axi_rdata <= {CFG_MHZ, 8'd2, 8'd5};       // v2.5
-                    6'h15: s_axi_rdata <= {28'd0, prog_sat, prog_fault, prog_done, prog_running};
+                    6'h13: s_axi_rdata <= {CFG_MHZ, 8'd2, 8'd7};       // v2.7 (on the v2.5 lanes)
+                    6'h15: s_axi_rdata <= {24'd0, loop_depth, prog_waiting, prog_sat, prog_fault,
+                                           prog_done, prog_running};
                     6'h16: s_axi_rdata <= {24'd0, prog_pc};
                     6'h17: s_axi_rdata <= {28'd0, exc_cause};
                     6'h18: s_axi_rdata <= {24'd0, exc_pc};
                     6'h19: s_axi_rdata <= IDEPTH_W;
                     6'h1A: s_axi_rdata <= {24'd0, r_entry};
+                    6'h1B: s_axi_rdata <= ev_count;
+                    6'h1C: s_axi_rdata <= {24'd0, sig_flags};
+                    6'h1D: s_axi_rdata <= {16'd0, sig_count};
                     default: s_axi_rdata <= 32'd0;
                 endcase
             end else begin

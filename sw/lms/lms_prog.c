@@ -1,7 +1,8 @@
 /* ==========================================================================
  * lms_prog.c - Block-LMS on the accelerator: v2 flow vs v2.4 program flow
+ *              vs v2.7 stream (all blocks from one RUN)
  *
- * Needs the v2.4 bitstream. Vitis: put THIS file, lms_data.h (from
+ * Needs the v2.4 bitstream; flow (c) needs v2.7 (skipped otherwise). Vitis: put THIS file, lms_data.h (from
  * gen_lms_data.py), ../simd_drv.c, ../simd_drv.h, ../simd_isa.h and
  * ../mm_accel.h in the application's src/ (no other main()). -O2, UART 115200.
  *
@@ -16,6 +17,12 @@
  *                   from Matrix C to Matrix B inside the PL. Per block the
  *                   ARM only loads Xaug (S transfers) and reads r and w for
  *                   monitoring / checking (S + 1 transfers).
+ * (c) v2.7 stream : ONE program for all NB blocks (LOOP). Each sub-block
+ *                   WAITs until its Xaug has arrived (DMA event 6), uses
+ *                   Matrix A rows 0 or 256 (ping/pong), and SIGNALs when
+ *                   it no longer needs that half. Meanwhile the ARM builds
+ *                   and loads the next Xaug into the other half. Per block
+ *                   the ARM only loads Xaug; w is read once at the end.
  *
  * Program for one sub-block s (entry address ENTRY(s)):
  *     CFG  LS, 8, KX
@@ -84,6 +91,11 @@
 
 #define TMO 200000u                    /* us */
 
+/* (c) stream: Xaug ping at A row 0, pong at A row 256 */
+#define XA_PONG       256
+#define STREAM_WORDS  (8 * S + 7)
+#define WAIT_TMO      12207u          /* x 1024 clocks = ~100 ms at 125 MHz */
+
 /* ------------------------------------------------------------ DDR buffers */
 static int16_t xaug_buf[KX * LS] __attribute__((aligned(64)));
 static int16_t a3_buf[P * K3]    __attribute__((aligned(64)));
@@ -97,7 +109,7 @@ static int16_t ref_w[P], ref_r[LS], ref_g[P];
 static int16_t ref_hist[NB][P];        /* w after every block */
 static double  ref_mse[NB];
 
-static uint32_t prog[PROG_WORDS];
+static uint32_t prog[PROG_WORDS > STREAM_WORDS ? PROG_WORDS : STREAM_WORDS];
 static int      entry[S];
 static uint32_t prog_cycles;
 
@@ -276,6 +288,76 @@ static double block_v24(int b)
     return err / L;
 }
 
+
+/* ============================================================ (c) v2.7 stream: one RUN, all blocks */
+static const char *stream_problem(void)
+{
+    if (simd_hw_minor() < 7)                      return "needs the v2.7 bitstream";
+    if (ROWS(KX * LS) > XA_PONG)                  return "Xaug larger than half of Matrix A";
+    if (XA_PONG + ROWS(KX * LS) > A3_BASE)        return "Xaug pong half overlaps the step-3 constants";
+    if (NB > 255)                                 return "more than 255 blocks (LOOP count)";
+    if (STREAM_WORDS > 64)                        return "program longer than 64 words (too many sub-blocks)";
+    return 0;
+}
+
+/* LOOP NB { per sub-block s: WAIT Xaug; r; MOV; g; SIGNAL; MOV } + update, END.
+ * Chunk k = b*S + s uses A half k & 1: half (s & 1) is in the instruction, and
+ * if S is odd the PP flag (mask A) flips it on every second block.             */
+static int build_stream_program(void)
+{
+    int n = 0, end;
+    uint32_t pp = (S & 1) ? F_PP : 0;
+    prog[n++] = 0;                                        /* LOOP, patched below */
+    for (int s = 0; s < S; s++) {
+        int xa = XA_BASE + (s & 1) * XA_PONG;
+        prog[n++] = I_WAIT(EV_LOAD_A, WAIT_TMO);
+        prog[n++] = I_CFG(LS, 8, KX);
+        prog[n++] = I_MMUL(F_Q15 | F_TA | pp, C1_BASE, xa, W1_BASE);
+        prog[n++] = I_MOV(MEM_B, R_BASE, MEM_C, C1_BASE, LS);
+        prog[n++] = I_CFG(P, 8, LS);
+        prog[n++] = I_MMUL(F_Q15 | pp, C2_BASE, xa, R_BASE);
+        prog[n++] = I_SIGNAL(0);                          /* this A half is free */
+        prog[n++] = I_MOV(MEM_B, U_BASE + (2 + s) * P, MEM_C, C2_BASE, P);
+    }
+    prog[n++] = I_CFG(P, 8, K3);
+    prog[n++] = I_MMUL(F_Q15, C3_BASE, A3_BASE, U_BASE);
+    prog[n++] = I_MOV(MEM_B, W1_BASE,    MEM_C, C3_BASE, P);
+    prog[n++] = I_MOV(MEM_B, U_BASE,     MEM_C, C3_BASE, P);
+    prog[n++] = I_MOV(MEM_B, U_BASE + P, MEM_C, C3_BASE, P);
+    end = n - 1;
+    prog[0] = I_LOOP(NB, end, PP_A);
+    prog[n++] = I_END();
+    return n;
+}
+
+/* returns the time for all NB blocks; w_buf = final w */
+static XTime run_stream(uint32_t *cycles)
+{
+    XTime t0, t1;
+    simd_prog_result_t r;
+    int total = NB * S;
+
+    CHK(simd_prog_load(prog, build_stream_program()), "stream program load");
+    hw_reset_state();                                     /* A3, K1, w = 0 */
+    simd_event_clear(0xFF);                               /* forget the set-up loads */
+
+    XTime_GetTime(&t0);
+    build_xaug(0, 0);
+    CHK(simd_load(SIMD_MAT_A, xaug_buf, ROWS(KX * LS), XA_BASE), "Xaug 0");
+    CHK(simd_prog_start(), "stream RUN");
+    for (int k = 1; k < total; k++) {
+        if (k >= 2) CHK(simd_wait_signal((uint32_t)(k - 1), TMO), "wait SIGNAL");  /* half k&1 free */
+        build_xaug(k / S, k % S);
+        CHK(simd_load(SIMD_MAT_A, xaug_buf, ROWS(KX * LS), (k & 1) * XA_PONG), "Xaug k");
+    }
+    CHK(simd_wait(SIMD_EV_PROG, TMO), "stream END");
+    XTime_GetTime(&t1);
+    simd_prog_result(&r);
+    *cycles = r.cycles;
+    CHK(simd_unload(w_buf, P, C3_BASE), "final w -> DDR");
+    return t1 - t0;
+}
+
 /* ============================================================ main */
 int main(void)
 {
@@ -284,7 +366,7 @@ int main(void)
     simd_stats_t s0, s1;
     uint32_t irq_v2, irq_v24;
 
-    printf("\r\n===== Block-LMS: v2 flow vs v2.4 program flow (MOV) =====\r\n");
+    printf("\r\n===== Block-LMS: v2 flow vs v2.4 program flow (MOV) vs v2.7 stream =====\r\n");
     printf("taps P=%d, block L=%d (%d sub-block(s) of %d), %d blocks, mu=%.6f\r\n",
            P, L, S, LS, NB, MUQ / 32768.0);
     err = simd_init();
@@ -358,6 +440,36 @@ int main(void)
            (unsigned long)(prog_cycles / NB), (double)prog_cycles / NB / mm_clk_mhz(),
            (unsigned long)mm_clk_mhz());
     printf("speed-up v2.4 vs v2 flow: %.2fx\r\n", t_v24 ? (double)t_v2 / t_v24 : 0.0);
+
+    /* ---------------- (c) v2.7 stream */
+    {
+        const char *why = stream_problem();
+        if (why) {
+            printf("\r\nv2.7 stream skipped: %s\r\n", why);
+        } else {
+            uint32_t cyc, irq_s;
+            int w_ok = 1, py_ok = 1;
+            XTime t_s;
+            simd_get_stats(&s0);
+            t_s = run_stream(&cyc);
+            simd_get_stats(&s1);
+            irq_s = (s1.irq_prog - s0.irq_prog) + (s1.irq_sig - s0.irq_sig) +
+                    (s1.irq_load_a - s0.irq_load_a) + (s1.irq_load_b - s0.irq_load_b) +
+                    (s1.irq_unload - s0.irq_unload);
+            for (int k = 0; k < P; k++) {
+                if (w_buf[k * 8] != ref_hist[NB - 1][k]) w_ok = 0;
+                if (w_buf[k * 8] != lms_w_expect[k])     py_ok = 0;
+            }
+            printf("\r\nv2.7 stream: %d blocks from ONE RUN, %lu SIGNALs\r\n",
+                   NB, (unsigned long)simd_sig_count());
+            printf("v2.7 stream vs ARM   : %s (final w after %d blocks)\r\n", w_ok ? "PASS" : "FAIL", NB);
+            printf("v2.7 stream vs Python: %s\r\n", py_ok ? "PASS (bit-exact)" : "FAIL");
+            printf("v2.7 stream    %8.2f us   %6d        %6.1f   (%lu PL cycles per block)\r\n",
+                   us(t_s) / NB, S, (double)irq_s / NB, (unsigned long)(cyc / NB));
+            printf("speed-up v2.7 vs v2 flow: %.2fx, vs ARM only: %.2fx\r\n",
+                   t_s ? (double)t_v2 / t_s : 0.0, t_s ? (double)t_arm / t_s : 0.0);
+        }
+    }
     printf("===== done =====\r\n");
     return 0;
 }

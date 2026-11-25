@@ -7,7 +7,7 @@
 #               AXI Interconnect (GP0 control), 2 x AXI SmartConnect (HP0, HP2),
 #               3 x Block Memory Generator (Matrix A / B / C BRAM),
 #               Processor System Reset, Concat (interrupts)
-#  Our blocks : ctrl_regs, prog_ctrl (v2.2), vector_unit (v2.4, lanes v2.5), stream_loader_a, stream_loader_b, sequencer,
+#  Our blocks : ctrl_regs, prog_ctrl (v2.2, loops/events v2.7), vector_unit (v2.4, lanes v2.5), stream_loader_a, stream_loader_b, sequencer,
 #               transpose_feed, pe_array_8x8, write_back, stream_unloader
 #               (module references - each is one box in the diagram)
 #
@@ -171,6 +171,12 @@ foreach p {imem_rdata prog_running prog_done prog_fault prog_sat prog_pc exc_pc 
     mm_net prog_ctrl/$p ctrl_regs/$p
 }
 mm_net ctrl_regs/prog_entry prog_ctrl/prog_entry
+# v2.7: events / signals / loop depth between ctrl_regs and prog_ctrl; the
+# loaders report finished DMA transfers (events 6 and 7 for WAIT)
+foreach p {ev_inc ev_clr sig_clr} { mm_net ctrl_regs/$p prog_ctrl/$p }
+foreach p {ev_count sig_flags sig_count prog_waiting loop_depth} { mm_net prog_ctrl/$p ctrl_regs/$p }
+mm_net stream_loader_a/load_done prog_ctrl/load_a_done
+mm_net stream_loader_b/load_done prog_ctrl/load_b_done
 
 # v2.4: vector_unit (MOV). Commands from prog_ctrl; it shares the compute-side
 # BRAM ports through the sequencer (A, B port B) and write_back (C port A).
