@@ -1,0 +1,309 @@
+`timescale 1ns/1ps
+// ============================================================================
+// mm_prog_ctrl - program sequencer: PC, instruction memory, decoder,
+//                exceptions                         (block "prog_ctrl", v2.2)
+//
+// The ARM writes a program into the instruction memory (AXI-Lite, offsets
+// 0x400 + 4*i in ctrl_regs), then writes PROG_CTRL.RUN. This block then
+// fetches, decodes and executes one instruction after the other and drives
+// the existing sequencer / write_back exactly like a register-mode START.
+// END (or a fault) raises the interrupt once for the whole program.
+//
+// Register mode (v2 behaviour) is unchanged: when no program runs, the
+// start / size / base / option signals from ctrl_regs pass straight through.
+//
+// ---------------------------------------------------------------- format
+//   31    28 27    24 23      16 15       8 7        0
+//  +--------+--------+----------+----------+----------+
+//  |  OPC   | FLAGS  |    RD    |   RS1    |   RS2    |     one 32-bit word
+//  +--------+--------+----------+----------+----------+
+//  operand (RD/RS1/RS2) for memory: {MEM[1:0], SLOT[5:0]}
+//      MEM  0 = Matrix A BRAM, 1 = Matrix B, 2 = Matrix C, 3 = scalar (later)
+//      SLOT = BRAM row / 8   (one slot = 8 rows = one 8x8 tile of int16)
+//
+// ---------------------------------------------------------------- opcodes
+//   0  TRAP    illegal instruction (empty memory is all zero -> traps)
+//   1  END     stop, PROG_STATUS.DONE, interrupt
+//   2  CFG     M = RD, N = RS1, K = RS2              (FLAGS must be 0)
+//  10  MMUL    C[RD] = A[RS1] * B[RS2]   sizes from CFG
+//              FLAGS bit0 Q15 (round, >>15)  bit1 TA (A stored as A^T)
+//                    bit2 ACC, bit3 PP: reserved, must be 0 in v2.2
+//   3-9, 11-15: reserved for SETS, MOV, VADD, VSUB, VMUL, VAXPY, VPERM,
+//               MTRANS, LOOP, WAIT, SIGNAL -> illegal-instruction fault in v2.2
+//
+// ---------------------------------------------------------------- exceptions
+//   A fault stops the program, sets PROG_STATUS.FAULT, EXC_CAUSE, EXC_PC
+//   (address of the faulting instruction) and raises the interrupt.
+//   1 ILLEGAL   TRAP or opcode not implemented
+//   2 OPERAND   wrong memory in an operand, or reserved FLAGS bits set
+//   3 SIZE      CFG size not a multiple of N / zero, or a matrix does not
+//               fit in its BRAM from the given slot
+//   4 PC        ran past the last instruction without END
+//   5 ABORT     PROG_CTRL.ABORT written (taken after the current instruction)
+//
+// ---------------------------------------------------------------- timing
+//   FETCH -> DECODE -> (CFG: next) | (MMUL: CHK1 -> CHK2 -> ISSUE -> WAIT)
+//   6 clocks of overhead per MMUL; the size check is pipelined over two
+//   clocks like in ctrl_regs so the 125 MHz timing is kept.
+// ============================================================================
+(* use_dsp = "no" *)              // 8x8 size products in LUTs: keep DSPs for the PEs
+module mm_prog_ctrl #(
+    parameter N      = 8,
+    parameter DEPTH  = 512,
+    parameter IDEPTH = 64          // instructions (at most 256)
+)(
+    (* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 aclk CLK" *)
+    (* X_INTERFACE_PARAMETER = "ASSOCIATED_RESET aresetn" *)
+    input  wire                      aclk,
+    (* X_INTERFACE_INFO = "xilinx.com:signal:reset:1.0 aresetn RST" *)
+    (* X_INTERFACE_PARAMETER = "POLARITY ACTIVE_LOW" *)
+    input  wire                      aresetn,
+    // ---------------- register mode, from ctrl_regs
+    input  wire                      r_start,
+    input  wire [7:0]                r_dim_m,
+    input  wire [7:0]                r_dim_n,
+    input  wire [7:0]                r_dim_k,
+    input  wire [$clog2(DEPTH)-1:0] r_a_base,
+    input  wire [$clog2(DEPTH)-1:0] r_b_base,
+    input  wire [$clog2(DEPTH)-1:0] r_c_base,
+    input  wire                      r_ta,
+    input  wire                      r_qshift,
+    // ---------------- to sequencer and write_back
+    output wire                      start,
+    output wire [7:0]                dim_m,
+    output wire [7:0]                dim_n,
+    output wire [7:0]                dim_k,
+    output wire [$clog2(DEPTH)-1:0] a_base,
+    output wire [$clog2(DEPTH)-1:0] b_base,
+    output wire [$clog2(DEPTH)-1:0] c_base,
+    output wire                      ta,
+    output wire                      qshift,
+    // ---------------- from sequencer and write_back
+    input  wire                      seq_busy,
+    input  wire                      seq_done,
+    input  wire                      wb_sat,
+    // ---------------- to ctrl_regs
+    output wire                      busy,       // multiply or program running
+    output wire                      reg_done,   // done of a register-mode START
+    // ---------------- program control, from / to ctrl_regs
+    input  wire                      prog_run,   // 1-clock pulse
+    input  wire                      prog_abort, // 1-clock pulse
+    input  wire                      imem_we,
+    input  wire [7:0]                imem_waddr,
+    input  wire [31:0]               imem_wdata,
+    input  wire [7:0]                imem_raddr,
+    output wire [31:0]               imem_rdata,
+    output reg                       prog_running,
+    output reg                       prog_done,  // sticky until the next RUN
+    output reg                       prog_fault, // sticky until the next RUN
+    output reg                       prog_sat,   // any MMUL saturated
+    output wire [7:0]                prog_pc,
+    output wire [7:0]                exc_pc,
+    output reg  [3:0]                exc_cause,
+    output reg                       prog_irq    // 1-clock pulse: END or fault
+);
+    localparam LB  = $clog2(N);
+    localparam AB  = $clog2(DEPTH);
+    localparam IAW = (IDEPTH > 1) ? $clog2(IDEPTH) : 1;
+    wire rst = ~aresetn;
+
+    // ---------------------------------------------------------- ISA constants
+    localparam [3:0] OP_TRAP = 4'd0, OP_END = 4'd1, OP_CFG = 4'd2, OP_MMUL = 4'd10;
+    localparam [1:0] MEM_A = 2'd0, MEM_B = 2'd1, MEM_C = 2'd2;
+    localparam [3:0] EXC_NONE = 4'd0, EXC_ILLEGAL = 4'd1, EXC_OPERAND = 4'd2,
+                     EXC_SIZE = 4'd3, EXC_PC = 4'd4, EXC_ABORT = 4'd5;
+
+    // ---------------------------------------------------------- instruction memory
+    // LUTRAM, one write port (AXI) and two asynchronous read ports (PC, AXI read-back).
+    // Power-up contents are 0 = TRAP, so a program without END faults instead of
+    // running random words.
+    (* ram_style = "distributed" *) reg [31:0] imem [0:IDEPTH-1];
+    integer ii;
+    initial for (ii = 0; ii < IDEPTH; ii = ii + 1) imem[ii] = 32'd0;
+
+    always @(posedge aclk)
+        if (imem_we && !prog_running && imem_waddr < IDEPTH)
+            imem[imem_waddr[IAW-1:0]] <= imem_wdata;
+
+    assign imem_rdata = imem[imem_raddr[IAW-1:0]];
+
+    // ---------------------------------------------------------- state
+    localparam [2:0] S_IDLE = 3'd0, S_FETCH = 3'd1, S_DECODE = 3'd2, S_CHK1 = 3'd3,
+                     S_CHK2 = 3'd4, S_ISSUE = 3'd5, S_WAIT = 3'd6;
+    reg  [2:0]    state;
+    reg  [7:0]    pc, epc;
+    reg  [31:0]   ir;
+    reg  [7:0]    cm, cn, ck;                 // sizes set by CFG
+    reg  [AB-1:0] pab, pbb, pcb;              // base rows of the MMUL
+    reg           p_ta, p_qs, p_start, abort_req;
+    reg  [15:0]   mk_r, kn_r, mn_r;
+    reg           dims_ok_r;
+
+    wire [31:0]   imem_pc = imem[pc[IAW-1:0]];
+
+    wire [3:0]    opc = ir[31:28];
+    wire [3:0]    flg = ir[27:24];
+    wire [7:0]    rd  = ir[23:16];
+    wire [7:0]    rs1 = ir[15:8];
+    wire [7:0]    rs2 = ir[7:0];
+
+    function dim_ok;
+        input [7:0] d;
+        begin
+            dim_ok = (d != 8'd0) && (d[LB-1:0] == 0);
+        end
+    endfunction
+
+    // slot -> first BRAM row (slot * N), widened so the range check cannot wrap
+    function [AB+LB:0] slot_row;
+        input [5:0] s;
+        begin
+            slot_row = {{(AB+1){1'b0}}, s} << LB;
+        end
+    endfunction
+
+    wire [17:0] a_end = {{(18-AB){1'b0}}, pab} + (mk_r >> LB);
+    wire [17:0] b_end = {{(18-AB){1'b0}}, pbb} + (kn_r >> LB);
+    wire [17:0] c_end = {{(18-AB){1'b0}}, pcb} + (mn_r >> LB);
+
+    // operand checks for MMUL (decoded from ir)
+    wire mmul_operands_ok = (flg[3:2] == 2'b00) &&
+                            (rd[7:6]  == MEM_C) && (rs1[7:6] == MEM_A) && (rs2[7:6] == MEM_B) &&
+                            (slot_row(rd[5:0])  < DEPTH) &&
+                            (slot_row(rs1[5:0]) < DEPTH) &&
+                            (slot_row(rs2[5:0]) < DEPTH);
+
+    // ---------------------------------------------------------- outputs
+    assign start    = prog_running ? p_start : r_start;
+    assign dim_m    = prog_running ? cm      : r_dim_m;
+    assign dim_n    = prog_running ? cn      : r_dim_n;
+    assign dim_k    = prog_running ? ck      : r_dim_k;
+    assign a_base   = prog_running ? pab     : r_a_base;
+    assign b_base   = prog_running ? pbb     : r_b_base;
+    assign c_base   = prog_running ? pcb     : r_c_base;
+    assign ta       = prog_running ? p_ta    : r_ta;
+    assign qshift   = prog_running ? p_qs    : r_qshift;
+    assign busy     = seq_busy | prog_running;
+    assign reg_done = seq_done & ~prog_running;
+    assign prog_pc  = pc;
+    assign exc_pc   = epc;
+
+    // ---------------------------------------------------------- FSM
+    always @(posedge aclk) begin
+        if (rst) begin
+            state <= S_IDLE;  pc <= 8'd0;  epc <= 8'd0;  ir <= 32'd0;
+            cm <= 8'd8;  cn <= 8'd8;  ck <= 8'd8;
+            pab <= {AB{1'b0}};  pbb <= {AB{1'b0}};  pcb <= {AB{1'b0}};
+            p_ta <= 1'b0;  p_qs <= 1'b1;  p_start <= 1'b0;  abort_req <= 1'b0;
+            mk_r <= 16'd0;  kn_r <= 16'd0;  mn_r <= 16'd0;  dims_ok_r <= 1'b0;
+            prog_running <= 1'b0;  prog_done <= 1'b0;  prog_fault <= 1'b0;  prog_sat <= 1'b0;
+            exc_cause <= EXC_NONE;  prog_irq <= 1'b0;
+        end else begin
+            p_start  <= 1'b0;
+            prog_irq <= 1'b0;
+            if (prog_abort && prog_running) abort_req <= 1'b1;
+
+            case (state)
+            // ------------------------------------------------ wait for RUN
+            S_IDLE:
+                if (prog_run && !seq_busy) begin
+                    pc <= 8'd0;  epc <= 8'd0;
+                    prog_running <= 1'b1;
+                    prog_done    <= 1'b0;
+                    prog_fault   <= 1'b0;
+                    prog_sat     <= 1'b0;
+                    exc_cause    <= EXC_NONE;
+                    abort_req    <= 1'b0;
+                    state        <= S_FETCH;
+                end
+
+            // ------------------------------------------------ fetch
+            S_FETCH:
+                if (abort_req) begin
+                    prog_running <= 1'b0;  prog_fault <= 1'b1;  prog_irq <= 1'b1;
+                    exc_cause <= EXC_ABORT;  epc <= pc;  state <= S_IDLE;
+                end else begin
+                    ir    <= imem_pc;
+                    state <= S_DECODE;
+                end
+
+            // ------------------------------------------------ decode / execute short ops
+            S_DECODE:
+                case (opc)
+                OP_END: begin
+                    prog_running <= 1'b0;  prog_done <= 1'b1;  prog_irq <= 1'b1;
+                    state <= S_IDLE;
+                end
+                OP_CFG:
+                    if (flg != 4'd0) begin
+                        prog_running <= 1'b0;  prog_fault <= 1'b1;  prog_irq <= 1'b1;
+                        exc_cause <= EXC_OPERAND;  epc <= pc;  state <= S_IDLE;
+                    end else begin
+                        cm <= rd;  cn <= rs1;  ck <= rs2;
+                        if (pc == IDEPTH - 1) begin
+                            prog_running <= 1'b0;  prog_fault <= 1'b1;  prog_irq <= 1'b1;
+                            exc_cause <= EXC_PC;  epc <= pc;  state <= S_IDLE;
+                        end else begin
+                            pc    <= pc + 8'd1;
+                            state <= S_FETCH;
+                        end
+                    end
+                OP_MMUL:
+                    if (!mmul_operands_ok) begin
+                        prog_running <= 1'b0;  prog_fault <= 1'b1;  prog_irq <= 1'b1;
+                        exc_cause <= EXC_OPERAND;  epc <= pc;  state <= S_IDLE;
+                    end else begin
+                        p_qs  <= flg[0];
+                        p_ta  <= flg[1];
+                        pab   <= slot_row(rs1[5:0]);
+                        pbb   <= slot_row(rs2[5:0]);
+                        pcb   <= slot_row(rd[5:0]);
+                        state <= S_CHK1;
+                    end
+                default: begin                       // TRAP and not yet implemented
+                    prog_running <= 1'b0;  prog_fault <= 1'b1;  prog_irq <= 1'b1;
+                    exc_cause <= EXC_ILLEGAL;  epc <= pc;  state <= S_IDLE;
+                end
+                endcase
+
+            // ------------------------------------------------ size check, 2 clocks
+            S_CHK1: begin
+                mk_r      <= cm * ck;
+                kn_r      <= ck * cn;
+                mn_r      <= cm * cn;
+                dims_ok_r <= dim_ok(cm) && dim_ok(cn) && dim_ok(ck);
+                state     <= S_CHK2;
+            end
+            S_CHK2:
+                if (dims_ok_r && a_end <= DEPTH && b_end <= DEPTH && c_end <= DEPTH) begin
+                    state <= S_ISSUE;
+                end else begin
+                    prog_running <= 1'b0;  prog_fault <= 1'b1;  prog_irq <= 1'b1;
+                    exc_cause <= EXC_SIZE;  epc <= pc;  state <= S_IDLE;
+                end
+
+            // ------------------------------------------------ start the multiply
+            S_ISSUE:
+                if (!seq_busy) begin
+                    p_start <= 1'b1;              // seen by the sequencer next clock
+                    state   <= S_WAIT;
+                end
+
+            // ------------------------------------------------ wait for the last C row
+            S_WAIT:
+                if (seq_done) begin
+                    prog_sat <= prog_sat | wb_sat;
+                    if (pc == IDEPTH - 1) begin
+                        prog_running <= 1'b0;  prog_fault <= 1'b1;  prog_irq <= 1'b1;
+                        exc_cause <= EXC_PC;  epc <= pc;  state <= S_IDLE;
+                    end else begin
+                        pc    <= pc + 8'd1;
+                        state <= S_FETCH;
+                    end
+                end
+
+            default: state <= S_IDLE;
+            endcase
+        end
+    end
+endmodule

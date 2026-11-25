@@ -1,6 +1,7 @@
 `timescale 1ns/1ps
 // ============================================================================
-// mm_accel_sim_top - simulation copy of the PL part of the v2 block design.
+// mm_accel_sim_top - simulation copy of the PL part of the v2.2 block design.
+// v2.2: prog_ctrl sits between ctrl_regs and sequencer / write_back.
 //
 // Same custom blocks and wiring as scripts/create_mm_bd.tcl, with
 // bram_tdp_model in place of the three Block Memory Generator IPs.
@@ -64,9 +65,19 @@ module mm_accel_sim_top #(
     localparam RW = N*DW;
 
     // ---------------- control nets
+    // ctrl_regs -> prog_ctrl (r_*) -> sequencer / write_back (no prefix)
+    wire          r_start, r_ta, r_qshift, busy_all, reg_done;
+    wire [7:0]    r_dim_m, r_dim_n, r_dim_k;
+    wire [AB-1:0] r_a_base, r_b_base, r_c_base;
     wire          start, busy, done, sat, ta, qshift;
     wire [7:0]    dim_m, dim_n, dim_k;
     wire [AB-1:0] a_base, b_base, c_base;
+    // program mode (v2.2)
+    wire          prog_run, prog_abort, imem_we, prog_running, prog_done, prog_fault;
+    wire          prog_sat, prog_irq;
+    wire [7:0]    imem_waddr, imem_raddr, prog_pc, exc_pc;
+    wire [31:0]   imem_wdata, imem_rdata;
+    wire [3:0]    exc_cause;
     wire          load_a_arm, load_b_arm;
     wire [AB-1:0] load_a_addr, load_b_addr;
     wire [15:0]   rows_a, rows_b;
@@ -101,13 +112,36 @@ module mm_accel_sim_top #(
         .s_axi_arprot(s_axi_arprot), .s_axi_arvalid(s_axi_arvalid), .s_axi_arready(s_axi_arready),
         .s_axi_rdata(s_axi_rdata), .s_axi_rresp(s_axi_rresp), .s_axi_rvalid(s_axi_rvalid),
         .s_axi_rready(s_axi_rready),
-        .start(start), .dim_m(dim_m), .dim_n(dim_n), .dim_k(dim_k),
-        .a_base(a_base), .b_base(b_base), .c_base(c_base), .ta(ta), .qshift(qshift),
-        .busy(busy), .done(done), .sat(sat),
+        .start(r_start), .dim_m(r_dim_m), .dim_n(r_dim_n), .dim_k(r_dim_k),
+        .a_base(r_a_base), .b_base(r_b_base), .c_base(r_c_base), .ta(r_ta), .qshift(r_qshift),
+        .busy(busy_all), .done(reg_done), .sat(sat),
         .load_a_arm(load_a_arm), .load_a_addr(load_a_addr), .rows_a(rows_a),
         .load_b_arm(load_b_arm), .load_b_addr(load_b_addr), .rows_b(rows_b),
         .unload_go(unload_go), .unload_addr(unload_addr), .unload_rows(unload_rows),
-        .unload_busy(unload_busy), .irq(irq)
+        .unload_busy(unload_busy),
+        .prog_run(prog_run), .prog_abort(prog_abort),
+        .imem_we(imem_we), .imem_waddr(imem_waddr), .imem_wdata(imem_wdata),
+        .imem_raddr(imem_raddr), .imem_rdata(imem_rdata),
+        .prog_running(prog_running), .prog_done(prog_done), .prog_fault(prog_fault),
+        .prog_sat(prog_sat), .prog_pc(prog_pc), .exc_pc(exc_pc), .exc_cause(exc_cause),
+        .prog_irq(prog_irq), .irq(irq)
+    );
+
+    mm_prog_ctrl #(.N(N), .DEPTH(DEPTH), .IDEPTH(64)) prog_ctrl (
+        .aclk(aclk), .aresetn(aresetn),
+        .r_start(r_start), .r_dim_m(r_dim_m), .r_dim_n(r_dim_n), .r_dim_k(r_dim_k),
+        .r_a_base(r_a_base), .r_b_base(r_b_base), .r_c_base(r_c_base),
+        .r_ta(r_ta), .r_qshift(r_qshift),
+        .start(start), .dim_m(dim_m), .dim_n(dim_n), .dim_k(dim_k),
+        .a_base(a_base), .b_base(b_base), .c_base(c_base), .ta(ta), .qshift(qshift),
+        .seq_busy(busy), .seq_done(done), .wb_sat(sat),
+        .busy(busy_all), .reg_done(reg_done),
+        .prog_run(prog_run), .prog_abort(prog_abort),
+        .imem_we(imem_we), .imem_waddr(imem_waddr), .imem_wdata(imem_wdata),
+        .imem_raddr(imem_raddr), .imem_rdata(imem_rdata),
+        .prog_running(prog_running), .prog_done(prog_done), .prog_fault(prog_fault),
+        .prog_sat(prog_sat), .prog_pc(prog_pc), .exc_pc(exc_pc), .exc_cause(exc_cause),
+        .prog_irq(prog_irq)
     );
 
     mm_axis_loader #(.N(N), .DW(DW), .DEPTH(DEPTH)) stream_loader_a (

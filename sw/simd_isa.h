@@ -1,0 +1,74 @@
+/* ==========================================================================
+ * simd_isa.h - instruction encoding for program mode (v2.2)
+ *              matches rtl/mm_prog_ctrl.v
+ *
+ *   31    28 27    24 23      16 15       8 7        0
+ *  +--------+--------+----------+----------+----------+
+ *  |  OPC   | FLAGS  |    RD    |   RS1    |   RS2    |
+ *  +--------+--------+----------+----------+----------+
+ *  memory operand = {MEM[1:0], SLOT[5:0]},  SLOT = BRAM row / 8
+ *
+ * Example (C = A * B, 16x16x16, Q15):
+ *     static const uint32_t prog[] = {
+ *         I_CFG(16, 16, 16),
+ *         I_MMUL(F_Q15, 0, 0, 0),        // C row 0 = A row 0 * B row 0
+ *         I_END()
+ *     };
+ * Rows passed to I_MMUL must be multiples of 8.
+ * ========================================================================== */
+#ifndef SIMD_ISA_H
+#define SIMD_ISA_H
+
+#include <stdint.h>
+
+/* ---------------------------------------------------------------- opcodes */
+#define OP_TRAP     0x0u    /* illegal instruction (empty memory)          */
+#define OP_END      0x1u    /* stop, interrupt                             */
+#define OP_CFG      0x2u    /* M = RD, N = RS1, K = RS2                    */
+#define OP_SETS     0x3u    /* reserved (v2.5)                             */
+#define OP_MOV      0x4u    /* reserved (v2.4)                             */
+#define OP_VADD     0x5u    /* reserved (v2.5)                             */
+#define OP_VSUB     0x6u    /* reserved (v2.5)                             */
+#define OP_VMUL     0x7u    /* reserved (v2.5)                             */
+#define OP_VAXPY    0x8u    /* reserved (v2.5)                             */
+#define OP_VPERM    0x9u    /* reserved (v2.5)                             */
+#define OP_MMUL     0xAu    /* C[RD] = A[RS1] * B[RS2]                     */
+#define OP_MTRANS   0xBu    /* reserved                                    */
+#define OP_LOOP     0xCu    /* reserved (v2.6)                             */
+#define OP_WAIT     0xDu    /* reserved (v2.7)                             */
+#define OP_SIGNAL   0xEu    /* reserved (v2.7)                             */
+
+/* ---------------------------------------------------------------- MMUL flags */
+#define F_Q15       0x1u    /* round, >> 15, saturate (else integer)       */
+#define F_TA        0x2u    /* A stored transposed (K x M)                 */
+#define F_ACC       0x4u    /* reserved, must be 0 in v2.2                 */
+#define F_PP        0x8u    /* reserved, must be 0 in v2.2                 */
+
+/* ---------------------------------------------------------------- memories */
+#define MEM_A       0u
+#define MEM_B       1u
+#define MEM_C       2u
+#define MEM_S       3u      /* scalar registers (later)                    */
+
+/* ---------------------------------------------------------------- exception causes (EXC_CAUSE) */
+#define EXC_NONE    0u
+#define EXC_ILLEGAL 1u      /* TRAP or opcode not implemented              */
+#define EXC_OPERAND 2u      /* wrong memory in an operand / reserved flags */
+#define EXC_SIZE    3u      /* bad M/N/K or a matrix does not fit          */
+#define EXC_PC      4u      /* ran past the last instruction without END   */
+#define EXC_ABORT   5u      /* PROG_CTRL.ABORT                             */
+
+/* ---------------------------------------------------------------- encoding */
+#define SIMD_ENC(op, fl, rd, rs1, rs2) \
+    ((((uint32_t)(op)  & 0xFu) << 28) | (((uint32_t)(fl)  & 0xFu) << 24) | \
+     (((uint32_t)(rd)  & 0xFFu) << 16) | (((uint32_t)(rs1) & 0xFFu) << 8) | \
+      ((uint32_t)(rs2) & 0xFFu))
+
+#define SIMD_OPND(mem, row)        ((((uint32_t)(mem) & 3u) << 6) | (((uint32_t)(row) >> 3) & 0x3Fu))
+
+#define I_END()                    SIMD_ENC(OP_END, 0, 0, 0, 0)
+#define I_CFG(m, n, k)             SIMD_ENC(OP_CFG, 0, (m), (n), (k))
+#define I_MMUL(fl, c_row, a_row, b_row) \
+    SIMD_ENC(OP_MMUL, (fl), SIMD_OPND(MEM_C, c_row), SIMD_OPND(MEM_A, a_row), SIMD_OPND(MEM_B, b_row))
+
+#endif

@@ -52,7 +52,8 @@
 #define GIC_LEVEL_HIGH    0x1
 
 /* event index = bit number of SIMD_EV_* */
-enum { EVI_DONE = 0, EVI_LOAD_A = 1, EVI_LOAD_B = 2, EVI_UNLOAD = 3, EVI_N = 4 };
+enum { EVI_DONE = 0, EVI_LOAD_A = 1, EVI_LOAD_B = 2, EVI_UNLOAD = 3, EVI_PROG = 4, EVI_N = 5 };
+#define EV_MASK ((1u << EVI_N) - 1u)
 
 typedef struct {
     uint32_t base;          /* DMA base address        */
@@ -73,6 +74,8 @@ static int               inited;
 static volatile uint32_t ev_cnt[EVI_N];
 static volatile uint32_t dma_err_sr[EVI_N];   /* SR value of the last DMA error */
 static volatile uint32_t done_status, done_cycles;
+static volatile int      prog_pending;        /* set by main before RUN, cleared by the handler */
+static volatile simd_prog_result_t prog_res;  /* filled by the handler at END / fault */
 
 /* written by the main program */
 static uint32_t ev_ack[EVI_N];
@@ -82,14 +85,25 @@ static int      unload_bytes;
 static simd_stats_t st;
 
 /* ================================================================ interrupt handlers */
+/* ctrl_regs interrupt: a register-mode multiply finished, or (v2.2) a
+ * program reached END / faulted. Only one of the two can be in flight. */
 static void isr_done(void *ref)
 {
     (void)ref;
-    done_status = mm_rd(MM_STATUS);
-    done_cycles = mm_rd(MM_CYCLES);
+    if (prog_pending) {
+        prog_res.status = mm_rd(MM_PROG_STATUS);
+        prog_res.pc     = mm_rd(MM_PROG_PC);
+        prog_res.cause  = mm_rd(MM_EXC_CAUSE);
+        prog_res.exc_pc = mm_rd(MM_EXC_PC);
+        prog_res.cycles = mm_rd(MM_CYCLES);
+    } else {
+        done_status = mm_rd(MM_STATUS);
+        done_cycles = mm_rd(MM_CYCLES);
+    }
     mm_wr(MM_IRQ_STAT, 1);          /* W1C: drop the level interrupt   */
     (void)mm_rd(MM_STATUS);         /* make sure the write has landed  */
-    ev_cnt[EVI_DONE]++;
+    if (prog_pending) { prog_pending = 0; ev_cnt[EVI_PROG]++; }
+    else              ev_cnt[EVI_DONE]++;
 }
 
 static void isr_dma(void *ref)
@@ -128,6 +142,7 @@ int simd_init(void)
         Xil_Out32(dma_src[i].base + dma_src[i].sr, DMA_SR_W1C);
 
     for (int i = 0; i < EVI_N; i++) { ev_ack[i] = ev_cnt[i]; dma_err_sr[i] = 0; }
+    prog_pending = 0;
 
     if (!inited) {
         cfg = XScuGic_LookupConfig(XPAR_SCUGIC_SINGLE_DEVICE_ID);
@@ -225,6 +240,12 @@ static int finish(int evi)
         if (dma_err_sr[evi]) return SIMD_E_DMA;
         Xil_DCacheInvalidateRange((UINTPTR)unload_buf, unload_bytes);
         return SIMD_OK;
+    case EVI_PROG:
+        if (prog_res.status & MM_PS_SAT) st.sat_count++;
+        if (prog_res.status & MM_PS_FAULT) { st.prog_faults++; return SIMD_E_FAULT; }
+        st.prog_count++;
+        st.pe_cycles += prog_res.cycles;
+        return SIMD_OK;
     }
     return SIMD_E_ARG;
 }
@@ -233,7 +254,7 @@ int simd_wait(uint32_t events, uint32_t timeout_us)
 {
     XTime t0, now;
     XTime limit = (XTime)timeout_us * (COUNTS_PER_SECOND / 1000000u);
-    uint32_t pending = events & 0xFu;
+    uint32_t pending = events & EV_MASK;
     int err = SIMD_OK;
 
     XTime_GetTime(&t0);
@@ -276,6 +297,67 @@ int simd_mmul(const simd_mmul_t *op)
     return e ? e : simd_wait(SIMD_EV_DONE, SIMD_TIMEOUT_US);
 }
 
+/* ================================================================ program mode (v2.2) */
+int simd_prog_supported(void)
+{
+    return (int)mm_rd(MM_IMEM_DEPTH);           /* reads 0 on a v2 bitstream */
+}
+
+int simd_prog_load(const uint32_t *code, int words)
+{
+    int depth = simd_prog_supported();
+    if (!depth) return SIMD_E_NOPROG;
+    if (words <= 0 || words > depth) return SIMD_E_ARG;
+    if (mm_rd(MM_PROG_STATUS) & MM_PS_RUNNING) return SIMD_E_BUSY;
+    for (int i = 0; i < words; i++) mm_wr(MM_IMEM + 4u * i, code[i]);
+    for (int i = 0; i < words; i++)             /* read back: catches a wrong bitstream */
+        if (mm_rd(MM_IMEM + 4u * i) != code[i]) return SIMD_E_NOPROG;
+    return SIMD_OK;
+}
+
+int simd_prog_start(void)
+{
+    if (!simd_prog_supported()) return SIMD_E_NOPROG;
+    if (mm_rd(MM_STATUS) & MM_ST_BUSY) return SIMD_E_BUSY;   /* multiply or program running */
+    ev_ack[EVI_PROG] = ev_cnt[EVI_PROG];
+    prog_pending = 1;                            /* the next ctrl interrupt is ours */
+    mm_wr(MM_PROG_CTRL, 1);
+    return SIMD_OK;
+}
+
+int simd_prog_run(uint32_t timeout_us)
+{
+    int e = simd_prog_start();
+    return e ? e : simd_wait(SIMD_EV_PROG, timeout_us);
+}
+
+void simd_prog_abort(void)
+{
+    mm_wr(MM_PROG_CTRL, 2);
+}
+
+void simd_prog_result(simd_prog_result_t *r)
+{
+    r->status = prog_res.status;
+    r->pc     = prog_res.pc;
+    r->cause  = prog_res.cause;
+    r->exc_pc = prog_res.exc_pc;
+    r->cycles = prog_res.cycles;
+}
+
+const char *simd_exc_name(uint32_t cause)
+{
+    switch (cause) {
+    case 0: return "none";
+    case 1: return "ILLEGAL (TRAP or opcode not implemented)";
+    case 2: return "OPERAND (wrong memory or reserved flags)";
+    case 3: return "SIZE (bad M/N/K or matrix does not fit)";
+    case 4: return "PC (ran past the end without END)";
+    case 5: return "ABORT";
+    }
+    return "unknown";
+}
+
 /* ================================================================ info */
 void simd_get_stats(simd_stats_t *s)
 {
@@ -284,6 +366,7 @@ void simd_get_stats(simd_stats_t *s)
     s->irq_load_a = ev_cnt[EVI_LOAD_A];
     s->irq_load_b = ev_cnt[EVI_LOAD_B];
     s->irq_unload = ev_cnt[EVI_UNLOAD];
+    s->irq_prog   = ev_cnt[EVI_PROG];
 }
 
 void simd_reset_stats(void)
@@ -305,6 +388,8 @@ const char *simd_strerror(int err)
     case SIMD_E_LOADCOUNT: return "loader received a wrong number of rows";
     case SIMD_E_BUSY:      return "accelerator or unloader busy";
     case SIMD_E_ARG:       return "bad argument";
+    case SIMD_E_FAULT:     return "program stopped with an exception - see simd_prog_result()";
+    case SIMD_E_NOPROG:    return "no program mode - program the v2.2 bitstream";
     }
     return "unknown error";
 }

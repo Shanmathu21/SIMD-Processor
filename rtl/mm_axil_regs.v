@@ -26,18 +26,30 @@
 //  0x44    INFO          R       {8'h4D, N, DEPTH[15:0]}
 //  0x48    LOAD_B_COUNT  R       rows received by the B loader since LOAD_B_ADDR was written
 //  0x4C    HWCFG         R       {CLK_MHZ[15:0], 8'd2 (version), 8'd0}
+//  ---- v2.2: program mode (see mm_prog_ctrl.v for the instruction set)
+//  0x50    PROG_CTRL     W       bit0 RUN program from address 0, bit1 ABORT
+//  0x54    PROG_STATUS   R       bit0 RUNNING, bit1 DONE, bit2 FAULT, bit3 SAT
+//  0x58    PROG_PC       R       current program counter
+//  0x5C    EXC_CAUSE     R       0 none, 1 illegal, 2 operand, 3 size, 4 PC, 5 abort
+//  0x60    EXC_PC        R       address of the faulting instruction
+//  0x64    IMEM_DEPTH    R       number of instruction words (0 on v2 = no program mode)
+//  0x400 + 4*i  IMEM[i]  RW      instruction memory (writes ignored while a program runs)
 //
 // v2: one DMA + one loader per matrix (A on HP0, B on HP2), so A and B load
 // at the same time. LOAD_DEST is gone; each loader has its own address.
 //
 // START is refused (STATUS.ERR = 1, IRQ raised) if a dimension is 0, not a
 // multiple of N, above 255, or a matrix does not fit in its BRAM.
+// START and RUN are ignored while a multiply or a program is running (busy).
+// The interrupt (IRQ_STAT bit0) is raised by a register-mode DONE / ERR and
+// by a program END or fault; PROG_STATUS tells which.
 // ============================================================================
 (* use_dsp = "no" *)
 module mm_axil_regs #(
     parameter N     = 8,
     parameter DEPTH = 512,
     parameter CLK_MHZ = 125,
+    parameter IDEPTH = 64,
     parameter C_S_AXI_ADDR_WIDTH = 12
 )(
     (* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 aclk CLK" *)
@@ -91,6 +103,22 @@ module mm_axil_regs #(
     output wire [$clog2(DEPTH)-1:0]       unload_addr,
     output wire [15:0]                    unload_rows,
     input  wire                           unload_busy,
+    // ---------------- to / from prog_ctrl (v2.2)
+    output reg                            prog_run,
+    output reg                            prog_abort,
+    output reg                            imem_we,
+    output reg  [7:0]                     imem_waddr,
+    output reg  [31:0]                    imem_wdata,
+    output wire [7:0]                     imem_raddr,
+    input  wire [31:0]                    imem_rdata,
+    input  wire                           prog_running,
+    input  wire                           prog_done,
+    input  wire                           prog_fault,
+    input  wire                           prog_sat,
+    input  wire [7:0]                     prog_pc,
+    input  wire [7:0]                     exc_pc,
+    input  wire [3:0]                     exc_cause,
+    input  wire                           prog_irq,
     // ---------------- interrupt to PS (IRQ_F2P)
     (* X_INTERFACE_INFO = "xilinx.com:signal:interrupt:1.0 irq INTERRUPT" *)
     (* X_INTERFACE_PARAMETER = "SENSITIVITY LEVEL_HIGH" *)
@@ -157,11 +185,15 @@ module mm_axil_regs #(
     assign s_axi_rresp = 2'b00;
     wire        wr_hs = s_axi_awready & s_axi_awvalid;      // AW and W taken together
     wire [5:0]  wsel  = s_axi_awaddr[7:2];
+    wire        wr_reg  = (s_axi_awaddr[11:8]  == 4'h0);      // 0x000-0x0FF registers
+    wire        wr_imem = (s_axi_awaddr[11:10] == 2'b01);     // 0x400-0x7FF instructions
 
     always @(posedge aclk) begin
         if (rst) begin
             s_axi_awready <= 1'b0;  s_axi_wready <= 1'b0;  s_axi_bvalid <= 1'b0;
             start <= 1'b0;  load_a_arm <= 1'b0;  load_b_arm <= 1'b0;  unload_go <= 1'b0;
+            prog_run <= 1'b0;  prog_abort <= 1'b0;
+            imem_we <= 1'b0;  imem_waddr <= 8'd0;  imem_wdata <= 32'd0;
             r_m <= 32'd8;  r_n <= 32'd8;  r_k <= 32'd8;
             r_abase <= 0;  r_bbase <= 0;  r_cbase <= 0;  r_opt <= 32'd1;
             r_lbaddr <= 0;  r_laddr <= 0;  r_uaddr <= 0;  r_urows <= 0;
@@ -169,6 +201,7 @@ module mm_axil_regs #(
             irq_en <= 1'b0;  irq_pend <= 1'b0;  cfg_settle <= 2'd3;
         end else begin
             start <= 1'b0;  load_a_arm <= 1'b0;  load_b_arm <= 1'b0;  unload_go <= 1'b0;
+            prog_run <= 1'b0;  prog_abort <= 1'b0;  imem_we <= 1'b0;
 
             // wait for the 2-stage config check to see the last write
             if (wr_hs)               cfg_settle <= 2'd3;
@@ -183,7 +216,14 @@ module mm_axil_regs #(
 
             if (wr_hs) begin
                 s_axi_bvalid <= 1'b1;
-                case (wsel)
+                if (wr_imem) begin
+                    // instruction word; ignored while a program runs or beyond IDEPTH
+                    if (!prog_running && s_axi_awaddr[9:2] < IDEPTH) begin
+                        imem_we    <= 1'b1;
+                        imem_waddr <= s_axi_awaddr[9:2];
+                        imem_wdata <= s_axi_wdata;
+                    end
+                end else if (wr_reg) case (wsel)
                     6'h00: if (s_axi_wdata[0] && !busy) begin       // START
                         if (cfg_ok) begin
                             start    <= 1'b1;
@@ -212,6 +252,13 @@ module mm_axil_regs #(
                         r_urows <= s_axi_wdata;
                         if (!unload_busy) unload_go <= 1'b1;
                     end
+                    6'h14: begin                                    // PROG_CTRL
+                        if (s_axi_wdata[0] && !busy) begin
+                            prog_run <= 1'b1;
+                            r_cycles <= 32'd0;
+                        end
+                        if (s_axi_wdata[1]) prog_abort <= 1'b1;
+                    end
                     default: ;
                 endcase
             end else if (s_axi_bvalid && s_axi_bready) begin
@@ -220,15 +267,20 @@ module mm_axil_regs #(
 
             // status from the datapath
             if (busy) r_cycles <= r_cycles + 32'd1;
-            if (done) begin
+            if (done) begin                       // register-mode multiply finished
                 r_done   <= 1'b1;
                 irq_pend <= 1'b1;
             end
+            if (prog_irq) irq_pend <= 1'b1;       // program END or fault
         end
     end
 
     // ---------------------------------------------------------- read channel
-    wire [5:0] rsel = s_axi_araddr[7:2];
+    wire [5:0] rsel    = s_axi_araddr[7:2];
+    wire       rd_reg  = (s_axi_araddr[11:8]  == 4'h0);
+    wire       rd_imem = (s_axi_araddr[11:10] == 2'b01);
+    localparam [31:0] IDEPTH_W = IDEPTH;
+    assign imem_raddr = s_axi_araddr[9:2];
 
     always @(posedge aclk) begin
         if (rst) begin
@@ -237,7 +289,11 @@ module mm_axil_regs #(
             if (!s_axi_arready && s_axi_arvalid && !s_axi_rvalid) begin
                 s_axi_arready <= 1'b1;
                 s_axi_rvalid  <= 1'b1;
-                case (rsel)
+                if (rd_imem)
+                    s_axi_rdata <= (s_axi_araddr[9:2] < IDEPTH) ? imem_rdata : 32'd0;
+                else if (!rd_reg)
+                    s_axi_rdata <= 32'd0;
+                else case (rsel)
                     6'h01: s_axi_rdata <= {27'd0, unload_busy, r_err, sat, r_done, busy};
                     6'h02: s_axi_rdata <= {31'd0, irq_en};
                     6'h03: s_axi_rdata <= {31'd0, irq_pend};
@@ -257,6 +313,11 @@ module mm_axil_regs #(
                     6'h11: s_axi_rdata <= {8'h4D, INFO_N, INFO_D};
                     6'h12: s_axi_rdata <= {16'd0, rows_b};
                     6'h13: s_axi_rdata <= {CFG_MHZ, 8'd2, 8'd0};
+                    6'h15: s_axi_rdata <= {28'd0, prog_sat, prog_fault, prog_done, prog_running};
+                    6'h16: s_axi_rdata <= {24'd0, prog_pc};
+                    6'h17: s_axi_rdata <= {28'd0, exc_cause};
+                    6'h18: s_axi_rdata <= {24'd0, exc_pc};
+                    6'h19: s_axi_rdata <= IDEPTH_W;
                     default: s_axi_rdata <= 32'd0;
                 endcase
             end else begin
