@@ -105,6 +105,8 @@ All programs drive the two DMAs through their registers (small helpers in
 | `test_8x8.c` | 4 small tests with printed matrices (start here) |
 | `main.c` | timing of each step for 64×64×64 (1 vs 2 DMAs, compute, unload) and 8 jobs with / without ping/pong overlap |
 | `lms/lms_test.c`, `lms/gen_lms_data.py` | Block-LMS on the accelerator, checked bit-exact against ARM and Python |
+| `simd_drv.c`, `simd_drv.h` | **v2.1** interrupt-driven driver: GIC set-up, 4 PL interrupts (done, load A, load B, unload), non-blocking start + `simd_wait()`, error codes |
+| `test_irq.c` | **v2.1** board test of the driver: 8×8, 64³ bit-exact, refused size via interrupt, interrupt latency, ARM work overlapped with the hardware |
 
 Use one `.c` file with a `main()` per Vitis application. Build with **-O2** for
 fair ARM timings (the Debug default -O0 makes the ARM about 7× slower).
