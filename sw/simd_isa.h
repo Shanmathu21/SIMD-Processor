@@ -1,6 +1,7 @@
 /* ==========================================================================
  * simd_isa.h - instruction encoding for program mode
- *              (v2.2; MOV in v2.4; LOOP, WAIT, SIGNAL, PP in v2.7)
+ *              (v2.2; MOV in v2.4; LOOP, WAIT, SIGNAL, PP in v2.7;
+ *               SETS and the vector ops VADD, VSUB, VMUL, VAXPY in v2.5)
  *              matches rtl/mm_prog_ctrl.v
  *
  *   31    28 27    24 23      16 15       8 7        0
@@ -28,12 +29,12 @@
 #define OP_TRAP     0x0u    /* illegal instruction (empty memory)          */
 #define OP_END      0x1u    /* stop, interrupt                             */
 #define OP_CFG      0x2u    /* M = RD, N = RS1, K = RS2                    */
-#define OP_SETS     0x3u    /* reserved (v2.5)                             */
+#define OP_SETS     0x3u    /* scalar register RD = {RS1,RS2}  (v2.5)      */
 #define OP_MOV      0x4u    /* RD <- RS1, RS2 slots of 8 rows   (v2.4)     */
-#define OP_VADD     0x5u    /* reserved (v2.5)                             */
-#define OP_VSUB     0x6u    /* reserved (v2.5)                             */
-#define OP_VMUL     0x7u    /* reserved (v2.5)                             */
-#define OP_VAXPY    0x8u    /* reserved (v2.5)                             */
+#define OP_VADD     0x5u    /* RD = RS1 + RS2      element-wise (v2.5)     */
+#define OP_VSUB     0x6u    /* RD = RS1 - RS2                              */
+#define OP_VMUL     0x7u    /* RD = RS1 * RS2      (F_Q15)                 */
+#define OP_VAXPY    0x8u    /* RD = RS1 + s * RS2  (F_Q15, s = F_SREG(n))  */
 #define OP_VPERM    0x9u    /* reserved (v2.5)                             */
 #define OP_MMUL     0xAu    /* C[RD] = A[RS1] * B[RS2]                     */
 #define OP_MTRANS   0xBu    /* reserved                                    */
@@ -44,7 +45,8 @@
 /* ---------------------------------------------------------------- MMUL flags */
 #define F_Q15       0x1u    /* round, >> 15, saturate (else integer)       */
 #define F_TA        0x2u    /* A stored transposed (K x M)                 */
-#define F_ACC       0x4u    /* reserved, must be 0 in v2.2                 */
+#define F_ACC       0x4u    /* MMUL: reserved, must be 0                   */
+#define F_SREG(n)   (((uint32_t)(n) & 3u) << 1)   /* VAXPY: scalar register n */
 #define F_PP        0x8u    /* v2.7: ping/pong (MMUL, MOV) - see I_LOOP    */
 
 /* ---------------------------------------------------------------- memories */
@@ -99,5 +101,22 @@
 #define I_WAIT(ev, tmo) SIMD_ENC(OP_WAIT, 0, (ev), ((uint32_t)(tmo) >> 8) & 0xFFu, (uint32_t)(tmo) & 0xFFu)
 /* set SIG_FLAGS bit n, count SIG_COUNT, interrupt the ARM, keep running */
 #define I_SIGNAL(n)     SIMD_ENC(OP_SIGNAL, 0, (n), 0, 0)
+
+/* ---------------------------------------------------------------- v2.5 vector unit
+ * Element-wise on the M x N values set by CFG (M*N/8 BRAM rows, 8 lanes
+ * each), int16 with saturation. Operands: SIMD_OPND(mem, row) for a memory,
+ * SIMD_SREG(n) for scalar register n broadcast to every lane (sources only).
+ * Fastest (1 row per clock) when the three operands are in three different
+ * memories; 2 or 3 clocks per row when they share a memory. Source and
+ * destination ranges must be identical (in place) or disjoint.
+ *   I_SETS(1, -1365)                                 s1 = -0.0417 (Q15)
+ *   I_VAXPY(F_Q15, 1, SIMD_OPND(MEM_B, 0), SIMD_OPND(MEM_B, 0), SIMD_OPND(MEM_C, 256))
+ *                                                    B[0..] += s1 * C[256..]   */
+#define SIMD_SREG(n)    ((3u << 6) | ((uint32_t)(n) & 3u))
+#define I_SETS(n, v)    SIMD_ENC(OP_SETS, 0, (n), ((uint32_t)(v) >> 8) & 0xFFu, (uint32_t)(v) & 0xFFu)
+#define I_VADD(fl, d, s1, s2)  SIMD_ENC(OP_VADD, (fl), (d), (s1), (s2))
+#define I_VSUB(fl, d, s1, s2)  SIMD_ENC(OP_VSUB, (fl), (d), (s1), (s2))
+#define I_VMUL(fl, d, s1, s2)  SIMD_ENC(OP_VMUL, (fl), (d), (s1), (s2))
+#define I_VAXPY(fl, n, d, s1, s2) \n    SIMD_ENC(OP_VAXPY, ((fl) & (F_Q15 | F_PP)) | F_SREG(n), (d), (s1), (s2))
 
 #endif

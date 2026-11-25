@@ -29,6 +29,14 @@
 //  14  WAIT blocks until the ARM event, events are counters
 //  15  exceptions: WAIT timeout, 5th nested LOOP, count 0, end before the
 //      LOOP, inner loop past the outer end, event > 7, ABORT during a WAIT
+//  v2.5 (8-lane vector unit):
+//  16  VADD, VSUB, VMUL (Q15 / integer), VAXPY (Q15 / integer) on three
+//      different memories (1 row per clock), bit-exact against a model
+//  17  shared ports: VAXPY in place B = B + s*C (T = 2), A + A (T = 2),
+//      A = A + A in place (T = 3)
+//  18  scalar sources: scale by a scalar, add a scalar, s + k*x
+//  19  vector exceptions (destination S, flags, scalar > 3, size, range, SETS)
+//  20  512-row VADD: clocks per row on the fast path
 // ============================================================================
 module tb_mm_prog_system;
     localparam int N = 8, DW = 16, DEPTH = 512, RW = 128, MAXE = 64*64, NJ = 4;
@@ -48,6 +56,8 @@ module tb_mm_prog_system;
     localparam int F_Q15 = 1, F_TA = 2, F_ACC = 4, F_PP = 8;
     localparam int PP_A = 1, PP_B = 2, PP_C = 4, EV_LOAD_A = 6;
     localparam int EXC_LOOP = 6, EXC_TIMEOUT = 7;
+    localparam int OP_SETS = 3, OP_VSUB = 6, OP_VMUL = 7, OP_VAXPY = 8;
+    localparam int V_ADD = 1, V_SUB = 2, V_MUL = 3, V_AXPY = 4;
     localparam int MEM_A = 0, MEM_B = 1, MEM_C = 2, MEM_S = 3;
     // EXC_PC is the register offset above, so the PC-overflow cause is EXC_PC_OVF
     localparam int EXC_ILLEGAL = 1, EXC_OPERAND = 2, EXC_SIZE = 3, EXC_PC_OVF = 4, EXC_ABORT = 5;
@@ -86,6 +96,10 @@ module tb_mm_prog_system;
         .sb_axis_tvalid(b_tvalid), .sb_axis_tready(b_tready),
         .m_axis_tdata(m_tdata), .m_axis_tkeep(m_tkeep), .m_axis_tlast(m_tlast),
         .m_axis_tvalid(m_tvalid), .m_axis_tready(m_tready), .irq(irq));
+
+    // vector test data (v2.5)
+    logic signed [DW-1:0] VX [0:MAXE-1];
+    logic signed [DW-1:0] VY [0:MAXE-1];
 
     // "DDR" images and expected results (one slot per job)
     logic signed [DW-1:0] A  [0:MAXE-1];
@@ -149,6 +163,37 @@ module tb_mm_prog_system;
     endfunction
     function automatic logic [31:0] i_signal(input int n);
         i_signal = enc(OP_SIGNAL, 0, n, 0, 0);
+    endfunction
+    // v2.5
+    function automatic int opnd_s(input int r);                     // scalar register as a source
+        opnd_s = (MEM_S << 6) | r;
+    endfunction
+    function automatic logic [31:0] i_sets(input int r, input int val);
+        i_sets = enc(OP_SETS, 0, r, (val >> 8) & 8'hFF, val & 8'hFF);
+    endfunction
+    // vector op; d / s1 / s2 already encoded with opnd() or opnd_s()
+    function automatic logic [31:0] i_vop(input int opc, input int fl, input int d, input int s1, input int s2);
+        i_vop = enc(opc, fl, d, s1, s2);
+    endfunction
+
+    // lane model of the vector unit
+    function automatic logic signed [DW-1:0] sat16(input longint x);
+        if (x > 32767)  return 16'sh7FFF;
+        if (x < -32768) return 16'sh8000;
+        return x[DW-1:0];
+    endfunction
+    function automatic logic signed [DW-1:0] vref(input int op, input bit q, input longint a,
+                                                   input longint b, input longint k);
+        longint t;
+        case (op)
+            V_ADD:   return sat16(a + b);
+            V_SUB:   return sat16(a - b);
+            V_MUL:   begin t = a * b;  return q ? sat16((t + 16384) >>> 15) : sat16(t); end
+            default: begin
+                t = q ? (a * 32768) + k * b : a + k * b;
+                return q ? sat16((t + 16384) >>> 15) : sat16(t);
+            end
+        endcase
     endfunction
 
     task automatic chk(input string name, input logic [31:0] got, input logic [31:0] exp);
@@ -655,6 +700,112 @@ module tb_mm_prog_system;
             bfm.read(EXC_PC, v);     chk("15g: EXC_PC = the WAIT", v, 0);
             if (errors == e0) $display("  PASS  %-44s cause 5 at pc 0", "15g: ABORT during a WAIT");
         end
+
+        // ==================================================== v2.5: 8-lane vector unit
+        // ---------------------------------------------------- 16: all ops, fast path
+        e0 = errors;
+        for (int i = 0; i < 16*N; i++) begin
+            VX[i] = rnd(-32768, 32767);  VY[i] = rnd(-32768, 32767);
+            DA[i] = VX[i];  DB[i] = VY[i];
+            EXP[0][0*128 + i] = vref(V_ADD,  0, VX[i], VY[i], 0);
+            EXP[0][1*128 + i] = vref(V_SUB,  0, VX[i], VY[i], 0);
+            EXP[0][2*128 + i] = vref(V_MUL,  1, VX[i], VY[i], 0);
+            EXP[0][3*128 + i] = vref(V_MUL,  0, VX[i], VY[i], 0);
+            EXP[0][4*128 + i] = vref(V_AXPY, 1, VX[i], VY[i], 12345);
+            EXP[0][5*128 + i] = vref(V_AXPY, 0, VX[i], VY[i], -3);
+        end
+        dma_load_ab(0, 16*N, 0, 16*N);
+        P = {i_cfg(16, 8, 8), i_sets(0, 12345), i_sets(1, -3),
+             i_vop(OP_VADD,  0,              opnd(MEM_C,  0), opnd(MEM_A, 0), opnd(MEM_B, 0)),
+             i_vop(OP_VSUB,  0,              opnd(MEM_C, 16), opnd(MEM_A, 0), opnd(MEM_B, 0)),
+             i_vop(OP_VMUL,  F_Q15,          opnd(MEM_C, 32), opnd(MEM_A, 0), opnd(MEM_B, 0)),
+             i_vop(OP_VMUL,  0,              opnd(MEM_C, 48), opnd(MEM_A, 0), opnd(MEM_B, 0)),
+             i_vop(OP_VAXPY, F_Q15 | (0<<1), opnd(MEM_C, 64), opnd(MEM_A, 0), opnd(MEM_B, 0)),
+             i_vop(OP_VAXPY, 0     | (1<<1), opnd(MEM_C, 80), opnd(MEM_A, 0), opnd(MEM_B, 0)),
+             i_end()};
+        load_prog();
+        run_to_end(ps, cyc);
+        chk("16: PROG_STATUS = DONE", ps & 32'h7, 32'h2);
+        check_c("16: VADD VSUB VMUL(q/i) VAXPY(q/i), 6 x 16 rows", 0, 0, 96, N);
+        if (errors == e0) $display("  PASS  16: six vector ops on A, B -> C, %0d cycles for 96 rows", cyc);
+
+        // ---------------------------------------------------- 17: shared ports (T = 2, T = 3)
+        e0 = errors;
+        for (int i = 0; i < 16*N; i++) begin
+            VX[i] = rnd(-20000, 20000);  VY[i] = rnd(-20000, 20000);
+            DA[i] = VX[i];  DB[i] = VY[i];
+            EXP[0][i] = vref(V_ADD, 0, VX[i], VY[i], 0);                 // C[0]   = X + Y
+            EXP[1][i] = vref(V_AXPY, 1, VY[i], EXP[0][i], -7000);         // B[0]   = Y + s*(X+Y)
+            EXP[2][i] = vref(V_ADD, 0, VX[i], VX[i], 0);                 // 2X
+        end
+        dma_load_ab(0, 16*N, 0, 16*N);
+        P = {i_cfg(16, 8, 8), i_sets(2, -7000),
+             i_vop(OP_VADD,  0,              opnd(MEM_C,   0), opnd(MEM_A, 0), opnd(MEM_B, 0)),  // T=1
+             i_vop(OP_VAXPY, F_Q15 | (2<<1), opnd(MEM_B,   0), opnd(MEM_B, 0), opnd(MEM_C, 0)),  // T=2 in place
+             i_mov(MEM_C, 200, MEM_B, 0, 16),
+             i_vop(OP_VADD,  0,              opnd(MEM_C, 104), opnd(MEM_A, 0), opnd(MEM_A, 0)),  // T=2 (A, A)
+             i_vop(OP_VADD,  0,              opnd(MEM_A,   0), opnd(MEM_A, 0), opnd(MEM_A, 0)),  // T=3 in place
+             i_mov(MEM_C, 120, MEM_A, 0, 16),
+             i_end()};
+        load_prog();
+        run_to_end(ps, cyc);
+        chk("17: PROG_STATUS = DONE", ps & 32'h7, 32'h2);
+        check_c("17a: C = A + B",                    0, 0,   16, N);
+        check_c("17b: B = B + s*C in place (T=2)",   1, 200, 16, N);
+        check_c("17c: C = A + A (T=2)",              2, 104, 16, N);
+        check_c("17d: A = A + A in place (T=3)",     2, 120, 16, N);
+        if (errors == e0) $display("  PASS  17: shared-port schedules T=1/2/3, in place, %0d cycles", cyc);
+
+        // ---------------------------------------------------- 18: scalar sources
+        e0 = errors;
+        for (int i = 0; i < 16*N; i++) begin
+            VX[i] = rnd(-32768, 32767);  DA[i] = VX[i];
+            EXP[0][0*128 + i] = vref(V_MUL,  1, VX[i], 16384, 0);         // x * 0.5
+            EXP[0][1*128 + i] = vref(V_ADD,  0, VX[i], 100, 0);           // x + 100
+            EXP[0][2*128 + i] = vref(V_AXPY, 1, 100, VX[i], 16384);       // 100 + 0.5*x
+        end
+        dma_load_ab(0, 16*N, 0, 0);
+        P = {i_cfg(16, 8, 8), i_sets(2, 16384), i_sets(3, 100),
+             i_vop(OP_VMUL,  F_Q15,          opnd(MEM_C,  0), opnd(MEM_A, 0), opnd_s(2)),
+             i_vop(OP_VADD,  0,              opnd(MEM_C, 16), opnd(MEM_A, 0), opnd_s(3)),
+             i_vop(OP_VAXPY, F_Q15 | (2<<1), opnd(MEM_C, 32), opnd_s(3),      opnd(MEM_A, 0)),
+             i_end()};
+        load_prog();
+        run_to_end(ps, cyc);
+        chk("18: PROG_STATUS = DONE", ps & 32'h7, 32'h2);
+        check_c("18: x*0.5, x+100, 100+0.5x", 0, 0, 48, N);
+        if (errors == e0) $display("  PASS  18: scalar broadcast sources");
+
+        // ---------------------------------------------------- 19: vector exceptions
+        P = {i_cfg(16, 8, 8), i_vop(OP_VADD, 0, opnd_s(0), opnd(MEM_A, 0), opnd(MEM_B, 0)), i_end()};
+        expect_fault("19a: vector destination in S", EXC_OPERAND, 1);
+        P = {i_cfg(16, 8, 8), i_vop(OP_VADD, 2, opnd(MEM_C, 0), opnd(MEM_A, 0), opnd(MEM_B, 0)), i_end()};
+        expect_fault("19b: VADD with a scalar select", EXC_OPERAND, 1);
+        P = {i_cfg(16, 8, 8), i_vop(OP_VMUL, 0, opnd(MEM_C, 0), opnd(MEM_A, 0), (MEM_S << 6) | 4), i_end()};
+        expect_fault("19c: scalar register 4", EXC_OPERAND, 1);
+        P = {i_cfg(12, 8, 8), i_vop(OP_VADD, 0, opnd(MEM_C, 0), opnd(MEM_A, 0), opnd(MEM_B, 0)), i_end()};
+        expect_fault("19d: M = 12", EXC_SIZE, 1);
+        P = {i_cfg(64, 64, 8), i_vop(OP_VADD, 0, opnd(MEM_C, 8), opnd(MEM_A, 0), opnd(MEM_B, 0)), i_end()};
+        expect_fault("19e: 512 rows from C row 8", EXC_SIZE, 1);
+        P = {i_cfg(8, 8, 8), enc(OP_SETS, 1, 0, 0, 1), i_end()};
+        expect_fault("19f: SETS with flags", EXC_OPERAND, 1);
+        P = {i_cfg(8, 8, 8), enc(OP_SETS, 0, 4, 0, 1), i_end()};
+        expect_fault("19g: SETS register 4", EXC_OPERAND, 1);
+
+        // ---------------------------------------------------- 20: 512-row VADD
+        e0 = errors;
+        for (int i = 0; i < MAXE; i++) begin
+            DA[i] = rnd(-32768, 32767);  DB[i] = rnd(-32768, 32767);
+            EXP[3][i] = vref(V_ADD, 0, DA[i], DB[i], 0);
+        end
+        dma_load_ab(0, MAXE, 0, MAXE);
+        P = {i_cfg(64, 64, 8), i_vop(OP_VADD, 0, opnd(MEM_C, 0), opnd(MEM_A, 0), opnd(MEM_B, 0)), i_end()};
+        load_prog();
+        run_to_end(ps, cyc);
+        chk("20: PROG_STATUS = DONE", ps & 32'h7, 32'h2);
+        check_c("20: 64x64 C = A + B", 3, 0, 64, 64);
+        if (errors == e0) $display("  PASS  20: 512-row VADD in %0d cycles (%.3f clocks / row)", cyc, cyc / 512.0);
+
         bfm.write(EVENT, 32'h0000_FF00);
 
         if (errors == 0) $display("RESULT: PASS  (%0d checks)", checks);

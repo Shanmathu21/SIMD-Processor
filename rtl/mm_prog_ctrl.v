@@ -1,7 +1,7 @@
 `timescale 1ns/1ps
 // ============================================================================
 // mm_prog_ctrl - program sequencer: PC, instruction memory, decoder, loops,
-//                events, exceptions          (block "prog_ctrl", v2.2 .. v2.7)
+//                events, exceptions   (block "prog_ctrl", v2.2, v2.4, v2.7, v2.5)
 //
 // The ARM writes a program into the instruction memory (AXI-Lite, offsets
 // 0x400 + 4*i in ctrl_regs), then writes PROG_CTRL.RUN. This block then
@@ -16,6 +16,8 @@
 //       slots alternate between the two BRAM halves on every loop pass), so
 //       one RUN can process a stream of blocks while the DMA fills the other
 //       half.
+// v2.5: SETS and the 8-lane vector instructions VADD, VSUB, VMUL, VAXPY
+//       (executed by the vector_unit; built after v2.7, on top of it).
 //
 // Register mode (v2 behaviour) is unchanged: when no program runs, the
 // start / size / base / option signals from ctrl_regs pass straight through.
@@ -51,8 +53,16 @@
 //              {RS1, RS2} = timeout in units of 1024 clocks, 0 = wait forever
 //  14  SIGNAL  set SIG_FLAGS bit RD (0..7), count SIG_COUNT, raise the
 //              interrupt and continue                              (v2.7)
-//   3, 5-9, 11, 15: reserved for SETS, VADD, VSUB, VMUL, VAXPY, VPERM,
-//               MTRANS -> illegal-instruction fault for now
+//   3  SETS    scalar register RD (0..3) = {RS1, RS2} (16 bit)       (v2.5)
+//   5  VADD    RD = RS1 + RS2      element-wise on CFG M x N values  (v2.5)
+//   6  VSUB    RD = RS1 - RS2      (M*N/8 BRAM rows, 8 lanes per row)
+//   7  VMUL    RD = RS1 * RS2      FLAGS bit0 Q15 (round, >>15)
+//   8  VAXPY   RD = RS1 + s * RS2  s = scalar register FLAGS[2:1], bit0 Q15
+//              Vector operands: RD in A, B or C; a source in memory 3 (S)
+//              is scalar register SLOT[1:0] in every lane. FLAGS bit3 PP.
+//              Results saturate to int16. Source and destination ranges
+//              must be identical (in place) or disjoint.
+//   9, 11, 15: reserved for VPERM, MTRANS -> illegal-instruction fault
 //
 // PP (ping/pong): inside a loop, on every second pass (2nd, 4th, ...) an
 //   operand of an instruction with PP set is moved to the other half of its
@@ -69,10 +79,13 @@
 //   1 ILLEGAL   TRAP or opcode not implemented
 //   2 OPERAND   wrong memory in an operand, or reserved FLAGS bits set,
 //               MOV with source = destination memory or the scalar memory,
-//               LOOP end not after the LOOP / outside the memory, event > 7
+//               LOOP end not after the LOOP / outside the memory, event > 7,
+//               vector destination in S, scalar register number > 3,
+//               FLAGS[2:1] set on VADD / VSUB / VMUL
 //   3 SIZE      CFG size not a multiple of N / zero, or a matrix does not
 //               fit in its BRAM from the given slot; MOV of 0 slots or
-//               past the end of a memory; LOOP count 0
+//               past the end of a memory; LOOP count 0; vector M / N not
+//               a multiple of 8 or an operand range past the end
 //   4 PC        ran past the last instruction without END, or PROG_ENTRY
 //               beyond the memory
 //   5 ABORT     PROG_CTRL.ABORT written (taken after the current instruction,
@@ -84,6 +97,7 @@
 //   FETCH -> DECODE -> (CFG, WAIT, SIGNAL: NEXT) | (LOOP: FETCH)
 //                    | (MMUL: CHK1 -> CHK2 -> ISSUE -> WAIT -> NEXT)
 //                    | (MOV: VWAIT -> NEXT)
+//                    | (VADD..VAXPY: CHK1 -> CHK2 -> VWAIT -> NEXT)
 //   NEXT goes back to the loop start, leaves a finished loop, or steps the
 //   PC. 7 clocks of overhead per MMUL; the size check is pipelined over two
 //   clocks like in ctrl_regs so the 125 MHz timing is kept.
@@ -147,8 +161,15 @@ module mm_prog_ctrl #(
     output reg                       prog_irq,   // 1-clock pulse: END, fault or SIGNAL
     // ---------------- to / from vector_unit (v2.4)
     output reg                       vu_start,
+    output reg  [2:0]                vu_op,       // v2.5: 0 MOV, 1 VADD, 2 VSUB, 3 VMUL, 4 VAXPY
+    output reg                       vu_q15,
     output reg  [1:0]                vu_src_mem,
     output reg  [$clog2(DEPTH)-1:0] vu_src_row,
+    output reg  [1:0]                vu_src2_mem,
+    output reg  [$clog2(DEPTH)-1:0] vu_src2_row,
+    output reg  [15:0]               vu_s1,       // scalar for a source in memory S
+    output reg  [15:0]               vu_s2,
+    output reg  [15:0]               vu_k,        // VAXPY multiplier
     output reg  [1:0]                vu_dst_mem,
     output reg  [$clog2(DEPTH)-1:0] vu_dst_row,
     output reg  [$clog2(DEPTH):0]   vu_rows,
@@ -172,8 +193,10 @@ module mm_prog_ctrl #(
     wire rst = ~aresetn;
 
     // ---------------------------------------------------------- ISA constants
-    localparam [3:0] OP_TRAP = 4'd0, OP_END = 4'd1, OP_CFG = 4'd2, OP_MOV = 4'd4, OP_MMUL = 4'd10,
-                     OP_LOOP = 4'd12, OP_WAIT = 4'd13, OP_SIGNAL = 4'd14;
+    localparam [3:0] OP_TRAP = 4'd0, OP_END = 4'd1, OP_CFG = 4'd2, OP_SETS = 4'd3, OP_MOV = 4'd4,
+                     OP_VADD = 4'd5, OP_VSUB = 4'd6, OP_VMUL = 4'd7, OP_VAXPY = 4'd8,
+                     OP_MMUL = 4'd10, OP_LOOP = 4'd12, OP_WAIT = 4'd13, OP_SIGNAL = 4'd14;
+    localparam [2:0] VU_MOV = 3'd0;
     localparam [1:0] MEM_A = 2'd0, MEM_B = 2'd1, MEM_C = 2'd2, MEM_S = 2'd3;
     localparam       NSLOT = DEPTH / N;           // slots per memory (64)
     localparam [5:0] HSLOT = NSLOT / 2;           // slot offset of the upper half (32)
@@ -208,6 +231,14 @@ module mm_prog_ctrl #(
     reg  [15:0]   mk_r, kn_r, mn_r;
     reg           dims_ok_r;
     reg  [25:0]   tmo_cnt;                    // WAIT timeout, counts clocks down
+    reg  [15:0]   sreg [0:3];                 // v2.5 scalar registers (SETS)
+    reg           is_vec;                     // CHK1/CHK2 for a vector op (else MMUL)
+    reg  [2:0]    v_op;
+    reg           v_q15;
+    reg  [1:0]    v_m1, v_m2, v_md;
+    reg  [AB-1:0] v_r1, v_r2, v_rd;
+    reg  [15:0]   v_s1, v_s2, v_k;
+    reg           dims_v_ok_r;
     reg           tmo_on;
 
     wire [31:0]   imem_pc = imem[pc[IAW-1:0]];
@@ -267,6 +298,20 @@ module mm_prog_ctrl #(
     wire mov_operands_ok = (flg[2:0] == 3'd0) && (rd[7:6] != MEM_S) && (rs1[7:6] != MEM_S) &&
                            (rd[7:6] != rs1[7:6]);
     wire mov_size_ok     = (rs2 != 8'd0) && (mov_src_end <= NSLOT) && (mov_dst_end <= NSLOT);
+
+    // vector op checks (v2.5): destination not S, scalar sources name register 0..3,
+    // FLAGS[2:1] (scalar of VAXPY) only on VAXPY
+    wire vec_op = (opc == OP_VADD) || (opc == OP_VSUB) || (opc == OP_VMUL) || (opc == OP_VAXPY);
+    wire vec_operands_ok = (rd[7:6] != MEM_S) &&
+                           (rs1[7:6] != MEM_S || rs1[5:2] == 4'd0) &&
+                           (rs2[7:6] != MEM_S || rs2[5:2] == 4'd0) &&
+                           (opc == OP_VAXPY || flg[2:1] == 2'b00);
+    wire [17:0] v_rows = {2'b00, mn_r} >> LB;                       // M*N/8 BRAM rows
+    wire [17:0] v1_end = {{(18-AB){1'b0}}, v_r1} + v_rows;
+    wire [17:0] v2_end = {{(18-AB){1'b0}}, v_r2} + v_rows;
+    wire [17:0] vd_end = {{(18-AB){1'b0}}, v_rd} + v_rows;
+    wire vec_range_ok = (v_m1 == MEM_S || v1_end <= DEPTH) &&
+                        (v_m2 == MEM_S || v2_end <= DEPTH) && (vd_end <= DEPTH);
 
     // LOOP checks: RD = count, RS1 = last instruction of the body, FLAGS[2:0] = ping/pong mask
     wire loop_operands_ok = (flg[3] == 1'b0) && (rs2 == 8'd0) && (rs1 > pc) && (rs1 < IDEPTH);
@@ -333,6 +378,13 @@ module mm_prog_ctrl #(
             end
             sig_flags <= 8'd0;  sig_count <= 16'd0;
             tmo_cnt <= 26'd0;  tmo_on <= 1'b0;
+            vu_op <= VU_MOV;  vu_q15 <= 1'b0;  vu_src2_mem <= MEM_S;  vu_src2_row <= {AB{1'b0}};
+            vu_s1 <= 16'd0;  vu_s2 <= 16'd0;  vu_k <= 16'd0;
+            for (li = 0; li < 4; li = li + 1) sreg[li] <= 16'd0;
+            is_vec <= 1'b0;  v_op <= VU_MOV;  v_q15 <= 1'b0;
+            v_m1 <= MEM_A;  v_m2 <= MEM_A;  v_md <= MEM_C;
+            v_r1 <= {AB{1'b0}};  v_r2 <= {AB{1'b0}};  v_rd <= {AB{1'b0}};
+            v_s1 <= 16'd0;  v_s2 <= 16'd0;  v_k <= 16'd0;  dims_v_ok_r <= 1'b0;
         end else begin
             p_start   <= 1'b0;
             prog_irq  <= 1'b0;
@@ -355,6 +407,7 @@ module mm_prog_ctrl #(
                     ls_odd       <= 4'd0;
                     sig_flags    <= 8'd0;
                     sig_count    <= 16'd0;
+                    for (li = 0; li < 4; li = li + 1) sreg[li] <= 16'd0;
                     state        <= S_FETCH;
                 end
 
@@ -396,6 +449,7 @@ module mm_prog_ctrl #(
                         pab   <= slot_row(s_rs1);
                         pbb   <= slot_row(s_rs2);
                         pcb   <= slot_row(s_rd);
+                        is_vec <= 1'b0;
                         state <= S_CHK1;
                     end
                 OP_MOV:                              // v2.4: row copy in the vector_unit
@@ -411,8 +465,35 @@ module mm_prog_ctrl #(
                         vu_dst_mem <= rd[7:6];
                         vu_dst_row <= slot_row(s_rd);
                         vu_rows    <= rs2 << LB;      // slots -> rows (at most DEPTH)
+                        vu_op      <= VU_MOV;
+                        vu_q15     <= 1'b0;
+                        vu_src2_mem <= MEM_S;         // MOV has no second source
                         vu_start   <= 1'b1;           // seen by the vector_unit next clock
                         state      <= S_VWAIT;
+                    end
+                OP_SETS:                             // v2.5: scalar register
+                    if (flg != 4'd0 || rd[7:2] != 6'd0) begin
+                        prog_running <= 1'b0;  prog_fault <= 1'b1;  prog_irq <= 1'b1;
+                        exc_cause <= EXC_OPERAND;  epc <= pc;  state <= S_IDLE;
+                    end else begin
+                        sreg[rd[1:0]] <= {rs1, rs2};
+                        state <= S_NEXT;
+                    end
+                OP_VADD, OP_VSUB, OP_VMUL, OP_VAXPY: // v2.5: vector unit, sizes from CFG
+                    if (!vec_operands_ok) begin
+                        prog_running <= 1'b0;  prog_fault <= 1'b1;  prog_irq <= 1'b1;
+                        exc_cause <= EXC_OPERAND;  epc <= pc;  state <= S_IDLE;
+                    end else begin
+                        v_op   <= opc[2:0] - 3'd4;   // 5..8 -> 1..4
+                        v_q15  <= flg[0];
+                        v_m1   <= rs1[7:6];  v_r1 <= slot_row(s_rs1);
+                        v_m2   <= rs2[7:6];  v_r2 <= slot_row(s_rs2);
+                        v_md   <= rd[7:6];   v_rd <= slot_row(s_rd);
+                        v_s1   <= sreg[rs1[1:0]];
+                        v_s2   <= sreg[rs2[1:0]];
+                        v_k    <= sreg[flg[2:1]];
+                        is_vec <= 1'b1;
+                        state  <= S_CHK1;
                     end
                 OP_LOOP:                             // v2.7: push a loop
                     if (!loop_operands_ok) begin
@@ -467,10 +548,26 @@ module mm_prog_ctrl #(
                 kn_r      <= ck * cn;
                 mn_r      <= cm * cn;
                 dims_ok_r <= dim_ok(cm) && dim_ok(cn) && dim_ok(ck);
+                dims_v_ok_r <= dim_ok(cm) && dim_ok(cn);       // vector ops ignore K
                 state     <= S_CHK2;
             end
             S_CHK2:
-                if (dims_ok_r && a_end <= DEPTH && b_end <= DEPTH && c_end <= DEPTH) begin
+                if (is_vec) begin                   // v2.5: start the vector unit
+                    if (dims_v_ok_r && vec_range_ok) begin
+                        vu_op       <= v_op;
+                        vu_q15      <= v_q15;
+                        vu_src_mem  <= v_m1;  vu_src_row  <= v_r1;
+                        vu_src2_mem <= v_m2;  vu_src2_row <= v_r2;
+                        vu_dst_mem  <= v_md;  vu_dst_row  <= v_rd;
+                        vu_rows     <= v_rows[AB:0];
+                        vu_s1       <= v_s1;  vu_s2 <= v_s2;  vu_k <= v_k;
+                        vu_start    <= 1'b1;
+                        state       <= S_VWAIT;
+                    end else begin
+                        prog_running <= 1'b0;  prog_fault <= 1'b1;  prog_irq <= 1'b1;
+                        exc_cause <= EXC_SIZE;  epc <= pc;  state <= S_IDLE;
+                    end
+                end else if (dims_ok_r && a_end <= DEPTH && b_end <= DEPTH && c_end <= DEPTH) begin
                     state <= S_ISSUE;
                 end else begin
                     prog_running <= 1'b0;  prog_fault <= 1'b1;  prog_irq <= 1'b1;
