@@ -28,7 +28,7 @@ module tb_mm_prog_system;
     localparam int OP_TRAP = 0, OP_END = 1, OP_CFG = 2, OP_VADD = 5, OP_MMUL = 10;
     localparam int F_Q15 = 1, F_TA = 2, F_ACC = 4;
     localparam int MEM_A = 0, MEM_B = 1, MEM_C = 2;
-    localparam int EXC_ILLEGAL = 1, EXC_OPERAND = 2, EXC_SIZE = 3, EXC_PC = 4, EXC_ABORT = 5;
+    localparam int EXC_ILLEGAL = 1, EXC_OPERAND = 2, EXC_SIZE = 3, EXC_PC_OVF = 4, EXC_ABORT = 5;
 
     logic clk = 1'b0, aresetn = 1'b0;
     always #4 clk = ~clk;                                   // 125 MHz
@@ -304,7 +304,7 @@ module tb_mm_prog_system;
         expect_fault("4h: CFG with flags", EXC_OPERAND, 1);
         P = {};
         repeat (64) P.push_back(i_cfg(8, 8, 8));
-        expect_fault("4i: no END -> PC overflow", EXC_PC, 63);
+        expect_fault("4i: no END -> PC overflow", EXC_PC_OVF, 63);
 
         // 4j: ABORT while a long program runs; IMEM write and START are ignored meanwhile
         e0 = errors;  i0 = n_irq;  s0 = n_seq_start;
