@@ -16,7 +16,7 @@ but rebuilt for speed and simplicity.
 
 v1 (Cannon dataflow, one DMA, 100 MHz), tested on the board, is kept as the Git tag [`v1`](../../tree/v1).
 
-> **Status:** **v2.2** (program mode) and **v2.1** (interrupt driver) on top of **v2** all pass every simulation testbench, meet timing at 125 MHz and pass every test on the board (see Board results). The hardware is in [`hw/mm_system.xsa`](hw/mm_system.xsa) (v2.2, bitstream included, original Zybo); register-mode programs written for v2 run on it unchanged. **v2.4** (`MOV` in a new `vector_unit`, `PROG_ENTRY`) is on `dev`: written, **not yet simulated, built or tested on the board** - the XSA above is still v2.2. Check it with `scripts/run_all_tests.tcl`, then `sw/test_prog.c` and `sw/lms/lms_prog.c`.
+> **Status:** **v2.2** (program mode) and **v2.1** (interrupt driver) on top of **v2** all pass every simulation testbench, meet timing at 125 MHz and pass every test on the board (see Board results). The hardware is in [`hw/mm_system.xsa`](hw/mm_system.xsa) (v2.2, bitstream included, original Zybo); register-mode programs written for v2 run on it unchanged. **v2.4** (`MOV` in a new `vector_unit`, `PROG_ENTRY`) and **v2.7** (`LOOP`, `WAIT`, `SIGNAL`, ping/pong `PP` flag) are on `dev`: written, **not yet simulated, built or tested on the board** - the XSA above is still v2.2. Check them with `scripts/run_all_tests.tcl`, then `sw/test_prog.c` and `sw/lms/lms_prog.c`.
 
 ## Data path
 
@@ -64,10 +64,10 @@ cost is about 8 clocks of delay at the start of a multiply. With the TA option
 | `ps7_0_axi_periph`, `axi_smc`, `axi_smc_1` | Xilinx IP | control interconnect (GP0); one SmartConnect per HP port |
 | `bram_matrix_a/b/c` | Xilinx IP | 512 × 128-bit true-dual-port BRAM each |
 | `rst_ps7_0_125M`, `irq_concat` | Xilinx IP | reset, 4 interrupts |
-| `prog_ctrl` (v2.2) | `rtl/mm_prog_ctrl.v` | PC, 64-word instruction memory, decoder, exceptions; drives the sequencer and the vector_unit when a program runs |
+| `prog_ctrl` (v2.2) | `rtl/mm_prog_ctrl.v` | PC, 64-word instruction memory, decoder, exceptions; drives the sequencer and the vector_unit; v2.7: 4-level loop stack, 8 event counters for `WAIT`, `SIGNAL`, ping/pong operands |
 | `vector_unit` (v2.4) | `rtl/mm_vector_unit.v` | `MOV`: copies BRAM rows between Matrix A, B and C inside the PL, one 128-bit row per clock (8-lane arithmetic comes in v2.5) |
 | `ctrl_regs` | `rtl/mm_axil_regs.v` | registers, size checks, cycle counter, IRQ; reports clock and version (`HWCFG`) |
-| `stream_loader_a`, `stream_loader_b` | `rtl/mm_axis_loader.v` | one DMA stream into one BRAM each |
+| `stream_loader_a`, `stream_loader_b` | `rtl/mm_axis_loader.v` | one DMA stream into one BRAM each; v2.7: `load_done` at the end of each transfer (`WAIT` events 6 / 7) |
 | `sequencer` | `rtl/mm_tile_ctrl.v` | tiling, one A + one B BRAM read per clock, shadow read-out; v2.4: lends port B of A / B to the vector_unit |
 | `transpose_feed` | `rtl/mm_transpose_feed.v` | A rows → A columns (double buffer), B and control aligned |
 | `pe_array_8x8` | `rtl/mm_pe_array.v`, `rtl/mm_pe.v` | 64 multiply-accumulate PEs (DSP48) + shadow registers |
@@ -93,7 +93,7 @@ Fixed addresses: `ctrl_regs` **0x43C00000**, DMA 0 **0x40400000**, DMA 1 **0x404
 | 0x40 | CYCLES | R | clock cycles of the last multiply |
 | 0x44 | INFO | R | 0x4D080200 |
 | **0x48** | **LOAD_B_COUNT** | R | rows received by the B loader |
-| **0x4C** | **HWCFG** | R | {clock MHz, version 2, minor} = 0x007D0204 on v2.4 (minor 0 on v2 / v2.2) |
+| **0x4C** | **HWCFG** | R | {clock MHz, version 2, minor} = 0x007D0207 on v2.7 (minor 4 on v2.4, 0 on v2 / v2.2) |
 
 `LOAD_DEST` from v1 is gone: each matrix has its own DMA and loader.
 
@@ -110,13 +110,13 @@ All programs drive the two DMAs through their registers (small helpers in
 | `simd_drv.c`, `simd_drv.h` | **v2.1** interrupt-driven driver: GIC set-up, 4 PL interrupts (done, load A, load B, unload), non-blocking start + `simd_wait()`, error codes |
 | `test_irq.c` | **v2.1** board test of the driver: 8×8, 64³ bit-exact, refused size via interrupt, interrupt latency, ARM work overlapped with the hardware |
 | `simd_isa.h` | **v2.2** instruction encoding: opcodes, flags, `I_CFG`, `I_MMUL`, `I_END`, exception causes |
-| `test_prog.c` | **v2.2 / v2.4** board test: programs, 3 MMULs with one interrupt, every exception incl. ABORT, program vs register mode; on v2.4 also `MOV` chains, all six `MOV` directions, `MOV` exceptions, two resident programs |
-| `lms/lms_prog.c` | **v2.4** Block-LMS as one program per block (`MOV` keeps r, g, w in the PL) against the v2 flow; both bit-exact with the ARM and Python, time per block compared |
+| `test_prog.c` | **v2.2 / v2.4 / v2.7** board test: programs, 3 MMULs with one interrupt, every exception incl. ABORT, program vs register mode; v2.4: `MOV` chains, six directions, `MOV` exceptions, two resident programs; v2.7: loops, nested loops, an 8-chunk stream with `WAIT` / ping/pong / `SIGNAL`, `WAIT` on an ARM event, loop and timeout exceptions (newer parts skipped on older bitstreams) |
+| `lms/lms_prog.c` | Block-LMS three ways, all bit-exact with the ARM and Python: (a) v2 flow, (b) **v2.4** one program per block (`MOV` keeps r, g, w in the PL), (c) **v2.7** all blocks from ONE `RUN`, Xaug streamed into the free BRAM half; time per block compared |
 
 Use one `.c` file with a `main()` per Vitis application. Build with **-O2** for
 fair ARM timings (the Debug default -O0 makes the ARM about 7× slower).
 
-## Program mode (v2.2 + v2.4)
+## Program mode (v2.2 + v2.4 + v2.7)
 
 The ARM writes a program into the instruction memory and starts it once;
 `prog_ctrl` fetches, decodes and runs it and raises **one** interrupt at
@@ -134,17 +134,22 @@ The ARM writes a program into the instruction memory and starts it once;
 | 0 | `TRAP` | v2.2 | illegal instruction; empty memory is all zero, so it traps |
 | 1 | `END` | v2.2 | stop, PROG_STATUS.DONE, interrupt |
 | 2 | `CFG m, n, k` | v2.2 | sizes for the next multiplies |
-| 4 | `MOV dst, src, slots` | **v2.4** | copy `slots` × 8 rows from one memory to another (A, B, C; not the same one), inside the PL |
-| 10 | `MMUL c, a, b` | v2.2 | C = A · B; FLAGS bit0 Q15, bit1 TA (bit2 ACC, bit3 PP reserved) |
-| 3, 5–9, 11–14 | `SETS VADD VSUB VMUL VAXPY VPERM MTRANS LOOP WAIT SIGNAL` | planned | illegal-instruction fault for now |
+| 4 | `MOV dst, src, slots` | **v2.4** | copy `slots` × 8 rows from one memory to another (A, B, C; not the same one), inside the PL; FLAGS bit3 PP (v2.7) |
+| 10 | `MMUL c, a, b` | v2.2 | C = A · B; FLAGS bit0 Q15, bit1 TA, bit3 PP (v2.7); bit2 ACC reserved |
+| 12 | `LOOP count, end` | **v2.7** | repeat the following instructions up to address `end`, `count` times (1–255); 4 levels; FLAGS bits 2:0 = ping/pong memories (A, B, C) |
+| 13 | `WAIT ev, timeout` | **v2.7** | wait until event `ev` (0–7) has a count, take one; timeout in units of 1024 clocks, 0 = forever |
+| 14 | `SIGNAL n` | **v2.7** | set SIG_FLAGS bit `n`, count SIG_COUNT, interrupt the ARM, keep running |
+| 3, 5–9, 11, 15 | `SETS VADD VSUB VMUL VAXPY VPERM MTRANS` | planned | illegal-instruction fault for now |
 
 | Register | Offset | Meaning |
 |---|---|---|
 | PROG_CTRL | 0x50 | W: bit0 RUN (from PROG_ENTRY), bit1 ABORT |
-| PROG_STATUS | 0x54 | bit0 RUNNING, bit1 DONE, bit2 FAULT, bit3 SAT |
+| PROG_STATUS | 0x54 | bit0 RUNNING, bit1 DONE, bit2 FAULT, bit3 SAT; v2.7: bit4 WAITING, bits 7:5 loop depth |
 | PROG_PC / EXC_CAUSE / EXC_PC | 0x58 / 0x5C / 0x60 | program counter, exception cause, faulting address |
 | IMEM_DEPTH | 0x64 | 64 (reads 0 on v2) |
 | PROG_ENTRY | 0x68 | **v2.4**: first instruction of RUN, so several programs can stay in IMEM |
+| EVENT | 0x6C | **v2.7**: W bits 7:0 add 1 to events 0–7, bits 15:8 clear them; R = 8 × 4-bit counters. Events 6 / 7 also count finished DMA loads into A / B |
+| SIG_FLAGS / SIG_COUNT | 0x70 / 0x74 | **v2.7**: bit n set by `SIGNAL n` (W1C) / `SIGNAL`s since RUN |
 | IMEM[i] | 0x400 + 4·i | instruction words (writes ignored while running) |
 
 | EXC_CAUSE | Name | When |
@@ -153,10 +158,13 @@ The ARM writes a program into the instruction memory and starts it once;
 | 2 | OPERAND | operand in the wrong memory, reserved flag set, `CFG` / `MOV` with flags, `MOV` with source = destination |
 | 3 | SIZE | M/N/K zero or not a multiple of 8, a matrix does not fit from its slot, `MOV` of 0 slots or past the end |
 | 4 | PC | ran past the last word without `END`, or PROG_ENTRY beyond the memory |
-| 5 | ABORT | PROG_CTRL.ABORT; taken after the current instruction, EXC_PC = next one |
+| 5 | ABORT | PROG_CTRL.ABORT; taken after the current instruction (at once in a `WAIT`), EXC_PC = next one |
+| 6 | LOOP | **v2.7**: a fifth nested `LOOP`, or an inner loop that ends after its outer loop |
+| 7 | TIMEOUT | **v2.7**: `WAIT` timed out |
 
 Each instruction runs through FETCH → DECODE → (size check, 2 clocks) →
-ISSUE → WAIT, about 6 clocks of overhead per `MMUL`.
+ISSUE → WAIT → NEXT, about 7 clocks of overhead per `MMUL`. NEXT jumps back
+to the loop start, leaves a finished loop, or steps the PC.
 
 **`MOV` (v2.4)** runs in the new `vector_unit` on the *compute-side* BRAM
 ports (port B of A and B, lent by the sequencer; port A of C, lent by
@@ -172,6 +180,34 @@ MOV  B[256] <- C[0], 4 slots         ; C1 -> Matrix B, inside the PL
 MMUL Q15  C[64]  = A[0] * B[256]     ; C2 = A * C1
 END                                  ; one interrupt
 ```
+
+**Streaming (v2.7).** `LOOP`, `WAIT`, `SIGNAL` and the `PP` flag let one
+`RUN` process a whole stream while the DMA fills the other half of a BRAM.
+On every second pass of a loop, an operand of an instruction with `PP` moves
+to the other half (row + 256) if its memory is in the loop's ping/pong mask.
+The loaders count every finished DMA transfer as event 6 (A) or 7 (B), so a
+`WAIT` continues as soon as its data has arrived. Events are counters: two
+transfers that finish before the `WAIT` are both counted. Block-LMS as one
+program (`sw/lms/lms_prog.c`, flow c, P = 8, L = 64):
+
+```
+LOOP 100 blocks, ping/pong A
+  WAIT  event 6 (Xaug in A)          ; DMA finished this block's samples
+  CFG   64, 8, 16
+  MMUL  Q15 TA  C[0]   = A[0|256]ᵀ · B[0]      ; r = y − d
+  MOV   B[16]  <- C[0]                         ; r -> B
+  CFG   8, 8, 64
+  MMUL  Q15     C[256] = A[0|256] · B[16]      ; g = X r
+  SIGNAL 0                           ; this A half is free: ARM loads block b+2
+  MOV   B[96]  <- C[256]                       ; g -> B
+  CFG   8, 8, 24
+  MMUL  Q15     C[384] = A[488] · B[80]        ; w = w − μg (matrix form)
+  MOV   B[0]  <- C[384];  MOV B[80] <- C[384];  MOV B[88] <- C[384]
+END                                  ; one interrupt for all 100 blocks
+```
+The ARM loads block 0, starts the program, loads block 1 into the other half,
+and after each `SIGNAL` builds and loads the next block. It reads w once at
+the end.
 
 ## Build and run
 Vivado / Vitis 2020.1, board files in `boards/` (original Zybo by default; for a
@@ -198,9 +234,9 @@ platform does not fit), an empty application, and add one test program and
 | `tb_mm_writeback`: rounding, saturation, 3-stage latency | 44 | PASS |
 | `tb_mm_axis_loader`: two loaders in parallel, random gaps | 149 | PASS |
 | `tb_mm_axis_unloader`: back-pressure | 237 | PASS |
-| `tb_mm_axil_regs`: load registers, HWCFG, program-mode registers, refused sizes (v2.4 adds PROG_ENTRY and HWCFG 0x007D0204) | 63 (v2.2) | PASS (v2.2); v2.4 checks not yet run |
+| `tb_mm_axil_regs`: load registers, HWCFG, program-mode registers, refused sizes (v2.4 adds PROG_ENTRY, v2.7 adds EVENT, SIG_FLAGS, SIG_COUNT, PROG_STATUS bits 7:4; HWCFG 0x007D0207) | 63 (v2.2) | PASS (v2.2); v2.4 / v2.7 checks not yet run |
 | `tb_mm_accel_system`: 8³ to 64³, non-square, TA, pong half, saturation, **ping/pong overlap** | 9,199 | PASS |
-| `tb_mm_prog_system`: programs, 3 MMULs / one IRQ, all exceptions, ABORT, register mode after programs (v2.2); `MOV` chain, six directions, 512-row `MOV`, `MOV` exceptions, PROG_ENTRY (v2.4) | 5,515 (v2.2 part) | PASS (v2.2); v2.4 tests not yet run |
+| `tb_mm_prog_system`: programs, 3 MMULs / one IRQ, all exceptions, ABORT, register mode after programs (v2.2); `MOV` chain, six directions, 512-row `MOV`, `MOV` exceptions, PROG_ENTRY (v2.4); loops, nested loops, 4-chunk ping/pong stream with `WAIT` on DMA events, `WAIT` on ARM events, loop / timeout / abort-in-`WAIT` exceptions (v2.7) | 5,515 (v2.2 part) | PASS (v2.2); v2.4 / v2.7 tests not yet run |
 
 Cycle counts from the system test:
 
@@ -292,7 +328,7 @@ simulation and on the board before the next one starts.
 | v2.1 | Interrupt-driven driver (`simd_drv.c`, `test_irq.c`) | ✅ done, tested on the board | 2.94 µs driver + interrupt overhead per multiply; ARM free while the hardware runs |
 | v2.2 | Program mode: instruction memory, decoder, exceptions; `CFG`, `MMUL`, `END` | ✅ done, tested on the board | 11 cycles overhead per `MMUL`; 8 small multiplies 3.3× faster than register mode |
 | 1 (v2.4) | **`MOV`**: copy rows between Matrix A, B and C on chip (any direction), plus `PROG_ENTRY` for several resident programs | written on `dev`, simulation and board test next | LMS block runs as one program with no DMA round trips: estimated ~52 µs → a few µs per block |
-| 2 | **`LOOP`, `WAIT`, `SIGNAL`** + BRAM ping/pong | after 1 | N LMS blocks from one START while the DMA loads the next samples into the other half |
+| 2 (v2.7) | **`LOOP`, `WAIT`, `SIGNAL`** + BRAM ping/pong (`PP` flag, DMA-load events) | written on `dev`, simulation and board test next | N LMS blocks from one START while the DMA loads the next samples into the other half |
 | 3 | **`SETS`, `VADD`, `VSUB`, `VMUL`, `VAXPY`** on 8 vector lanes (uses 8 of the 16 spare DSPs) | after 2 | LMS in its natural form (y = Xᵀw, e = d − y, w = w + μXe) instead of the matrix tricks, fewer cycles per block |
 | 4 | **`MTRANS`**, **`VPERM`**, flags **ACC** (accumulate into C) and **PP** (ping/pong) | later | general matrix/vector programs, K split over several `MMUL`s |
 | 5 | RF demo and report | final | LMS on MATLAB/Python RF samples (`sw/lms/gen_lms_data.py`), measured speed-up vs ARM |

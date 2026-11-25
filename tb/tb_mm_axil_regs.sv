@@ -37,6 +37,13 @@ module tb_mm_axil_regs;
     logic [3:0] exc_cause = 4'd3;
     wire  prog_run, prog_abort, imem_we;
     wire  [7:0]  prog_entry;
+    // v2.7: events / signals / loops (prog_ctrl side modelled here)
+    wire  [7:0]  ev_inc, ev_clr, sig_clr;
+    logic [31:0] ev_count = 32'h7654_3210;
+    logic [7:0]  sig_flags = 8'hA5;
+    logic [15:0] sig_count = 16'd300;
+    logic        prog_waiting = 0;
+    logic [2:0]  loop_depth = 0;
     wire  [7:0]  imem_waddr, imem_raddr;
     wire  [31:0] imem_wdata;
     wire  [31:0] imem_rdata = {24'hABCDEF, imem_raddr};   // read-back = marker + address
@@ -62,6 +69,9 @@ module tb_mm_axil_regs;
         .unload_go(unload_go), .unload_addr(unload_addr), .unload_rows(unload_rows),
         .unload_busy(unload_busy),
         .prog_run(prog_run), .prog_abort(prog_abort), .prog_entry(prog_entry),
+        .ev_inc(ev_inc), .ev_clr(ev_clr), .sig_clr(sig_clr), .ev_count(ev_count),
+        .sig_flags(sig_flags), .sig_count(sig_count), .prog_waiting(prog_waiting),
+        .loop_depth(loop_depth),
         .imem_we(imem_we), .imem_waddr(imem_waddr), .imem_wdata(imem_wdata),
         .imem_raddr(imem_raddr), .imem_rdata(imem_rdata),
         .prog_running(prog_running), .prog_done(prog_done), .prog_fault(prog_fault),
@@ -72,6 +82,8 @@ module tb_mm_axil_regs;
     int n_start = 0, n_arm = 0, n_armb = 0, n_go = 0, n_run = 0, n_abort = 0, n_imem = 0;
     logic [7:0]  last_wa;
     logic [31:0] last_wd;
+    logic [7:0]  last_inc = 0, last_clr = 0, last_sclr = 0;
+    int n_inc = 0, n_clr = 0, n_sclr = 0;
     always @(posedge clk) begin
         if (start)     n_start <= n_start + 1;
         if (load_a_arm) n_arm  <= n_arm + 1;
@@ -80,6 +92,9 @@ module tb_mm_axil_regs;
         if (prog_run)   n_run   <= n_run + 1;
         if (prog_abort) n_abort <= n_abort + 1;
         if (imem_we) begin n_imem <= n_imem + 1;  last_wa <= imem_waddr;  last_wd <= imem_wdata; end
+        if (ev_inc  != 0) begin n_inc  <= n_inc + 1;   last_inc  <= ev_inc;  end
+        if (ev_clr  != 0) begin n_clr  <= n_clr + 1;   last_clr  <= ev_clr;  end
+        if (sig_clr != 0) begin n_sclr <= n_sclr + 1;  last_sclr <= sig_clr; end
     end
 
     int errors = 0, checks = 0;
@@ -120,7 +135,7 @@ module tb_mm_axil_regs;
         aresetn = 1;
 
         rd_chk("INFO",                    INFO,    32'h4D08_0200);
-        rd_chk("HWCFG (125 MHz, version 2.4)", HWCFG, 32'h007D_0204);
+        rd_chk("HWCFG (125 MHz, version 2.7)", HWCFG, 32'h007D_0207);
         rd_chk("reset DIM_M",             DIM_M,   32'd8);
         rd_chk("reset OPTIONS (Q15 on)",  OPTIONS, 32'd1);
 
@@ -255,6 +270,24 @@ module tb_mm_axil_regs;
         bfm.write(12'h068, 32'h0000_0115);                   // only bits 7:0 are kept
         rd_chk("PROG_ENTRY read-back", 12'h068, 32'h15);
         chk("prog_entry port", prog_entry, 8'h15);
+
+        // ---- v2.7 EVENT, SIG_FLAGS, SIG_COUNT, PROG_STATUS extensions
+        rd_chk("EVENT counters", 12'h06C, 32'h7654_3210);
+        bfm.write(12'h06C, 32'h0000_4021);                   // add to events 0 and 5, clear event 6
+        repeat (2) @(negedge clk);
+        chk("EVENT write -> 1 ev_inc pulse", n_inc, 1);
+        chk("ev_inc bits", last_inc, 8'h21);
+        chk("EVENT write -> 1 ev_clr pulse", n_clr, 1);
+        chk("ev_clr bits", last_clr, 8'h40);
+        rd_chk("SIG_FLAGS", 12'h070, 32'hA5);
+        bfm.write(12'h070, 32'h0000_0005);                   // W1C bits 0 and 2
+        repeat (2) @(negedge clk);
+        chk("SIG_FLAGS W1C -> 1 sig_clr pulse", n_sclr, 1);
+        chk("sig_clr bits", last_sclr, 8'h05);
+        rd_chk("SIG_COUNT", 12'h074, 300);
+        prog_waiting = 1;  loop_depth = 3'd2;  prog_done = 0;  prog_sat = 0;  prog_running = 1;
+        rd_chk("PROG_STATUS (RUNNING, WAITING, depth 2)", 12'h054, 32'h51);
+        prog_waiting = 0;  loop_depth = 3'd0;  prog_running = 0;
 
         if (errors == 0) $display("RESULT: PASS  (%0d checks)", checks);
         else             $display("RESULT: FAIL  (%0d errors / %0d checks)", errors, checks);

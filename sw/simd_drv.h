@@ -46,6 +46,7 @@
 #define SIMD_EV_LOAD_B  (1u << 2)   /* B load complete                 */
 #define SIMD_EV_UNLOAD  (1u << 3)   /* C unload complete, cache clean  */
 #define SIMD_EV_PROG    (1u << 4)   /* program reached END or faulted  (v2.2) */
+#define SIMD_EV_SIG     (1u << 5)   /* program executed SIGNAL         (v2.7) */
 #define SIMD_EV_LOAD    (SIMD_EV_LOAD_A | SIMD_EV_LOAD_B)
 
 /* ---------------------------------------------------------------- return codes */
@@ -60,7 +61,8 @@
 #define SIMD_E_BUSY       -8        /* accelerator or unloader still busy            */
 #define SIMD_E_ARG        -9        /* bad argument (rows, alignment)                */
 #define SIMD_E_FAULT     -10        /* program stopped with an exception (v2.2)      */
-#define SIMD_E_NOPROG    -11        /* bitstream has no program mode (v2)            */
+#define SIMD_E_NOPROG    -11        /* bitstream lacks program mode / this feature   */
+#define SIMD_E_ENDED     -12        /* program ended before that many SIGNALs (v2.7) */
 
 /* one multiply  C(m x n) = A(m x k) * B(k x n); rows are BRAM rows (0..511) */
 typedef struct {
@@ -81,6 +83,7 @@ typedef struct {
 typedef struct {
     uint32_t irq_done, irq_load_a, irq_load_b, irq_unload;  /* interrupts taken   */
     uint32_t irq_prog;              /* program END / fault interrupts         */
+    uint32_t irq_sig;               /* interrupts that brought new SIGNALs    */
     uint32_t mmul_count;            /* register-mode multiplies completed     */
     uint32_t prog_count;            /* programs that reached END              */
     uint32_t prog_faults;           /* programs that stopped with a fault     */
@@ -115,6 +118,15 @@ int  simd_prog_run_at(int entry, uint32_t timeout_us);
 void simd_prog_abort(void);                             /* stops after the current instruction */
 void simd_prog_result(simd_prog_result_t *r);           /* status of the last program  */
 const char *simd_exc_name(uint32_t cause);
+
+/* v2.7: events for WAIT, SIGNALs from a running program */
+int      simd_hw_minor(void);                          /* HWCFG minor: 7 = v2.7        */
+void     simd_event_set(uint32_t mask);                /* add 1 to events in mask      */
+void     simd_event_clear(uint32_t mask);              /* clear those event counters   */
+uint32_t simd_event_counts(void);                      /* 8 x 4-bit counters           */
+uint32_t simd_sig_count(void);                         /* SIGNALs seen since RUN       */
+uint32_t simd_sig_flags(void);                         /* SIG_FLAGS bits seen          */
+int      simd_wait_signal(uint32_t n, uint32_t timeout_us); /* until n SIGNALs since RUN */
 
 void        simd_get_stats(simd_stats_t *s);
 void        simd_reset_stats(void);

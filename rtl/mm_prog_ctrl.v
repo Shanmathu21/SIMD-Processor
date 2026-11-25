@@ -1,7 +1,7 @@
 `timescale 1ns/1ps
 // ============================================================================
-// mm_prog_ctrl - program sequencer: PC, instruction memory, decoder,
-//                exceptions                    (block "prog_ctrl", v2.2 / v2.4)
+// mm_prog_ctrl - program sequencer: PC, instruction memory, decoder, loops,
+//                events, exceptions          (block "prog_ctrl", v2.2 .. v2.7)
 //
 // The ARM writes a program into the instruction memory (AXI-Lite, offsets
 // 0x400 + 4*i in ctrl_regs), then writes PROG_CTRL.RUN. This block then
@@ -10,7 +10,12 @@
 // MOV (v2.4) drives the vector_unit. END (or a fault) raises the interrupt
 // once for the whole program.
 // v2.4: RUN starts at PROG_ENTRY (ctrl_regs 0x68), so several programs can
-// stay in the instruction memory and be started one after the other.
+//       stay in the instruction memory and be started one after the other.
+// v2.7: LOOP (hardware loops, 4 levels), WAIT (for a DMA load or an ARM
+//       event), SIGNAL (interrupt without stopping) and the PP flag (operand
+//       slots alternate between the two BRAM halves on every loop pass), so
+//       one RUN can process a stream of blocks while the DMA fills the other
+//       half.
 //
 // Register mode (v2 behaviour) is unchanged: when no program runs, the
 // start / size / base / option signals from ctrl_regs pass straight through.
@@ -28,32 +33,61 @@
 //   0  TRAP    illegal instruction (empty memory is all zero -> traps)
 //   1  END     stop, PROG_STATUS.DONE, interrupt
 //   2  CFG     M = RD, N = RS1, K = RS2              (FLAGS must be 0)
-//   4  MOV     RD <- RS1, RS2 slots (RS2 * 8 rows)   (v2.4, FLAGS must be 0)
+//   4  MOV     RD <- RS1, RS2 slots (RS2 * 8 rows)   (v2.4)
 //              any memory to any other (A, B, C; source != destination)
+//              FLAGS bit3 PP, bits 2:0 must be 0
 //  10  MMUL    C[RD] = A[RS1] * B[RS2]   sizes from CFG
 //              FLAGS bit0 Q15 (round, >>15)  bit1 TA (A stored as A^T)
-//                    bit2 ACC, bit3 PP: reserved, must be 0
-//   3, 5-9, 11-15: reserved for SETS, VADD, VSUB, VMUL, VAXPY, VPERM,
-//               MTRANS, LOOP, WAIT, SIGNAL -> illegal-instruction fault for now
+//                    bit2 ACC (reserved, must be 0)  bit3 PP (v2.7)
+//  12  LOOP    repeat the instructions after LOOP up to and including
+//              address RS1, RD times (1..255)                     (v2.7)
+//              FLAGS bits 2:0 = ping/pong memories of this loop (A, B, C),
+//              bit3 and RS2 must be 0. Loops nest 4 deep; an inner loop must
+//              end at or before the end of the loop around it.
+//  13  WAIT    wait until event RD (0..7) has a count > 0, then take one (v2.7)
+//              events 0-5: set by the ARM (EVENT register)
+//              event 6: stream_loader_a finished a DMA transfer (TLAST)
+//              event 7: stream_loader_b finished a DMA transfer
+//              {RS1, RS2} = timeout in units of 1024 clocks, 0 = wait forever
+//  14  SIGNAL  set SIG_FLAGS bit RD (0..7), count SIG_COUNT, raise the
+//              interrupt and continue                              (v2.7)
+//   3, 5-9, 11, 15: reserved for SETS, VADD, VSUB, VMUL, VAXPY, VPERM,
+//               MTRANS -> illegal-instruction fault for now
+//
+// PP (ping/pong): inside a loop, on every second pass (2nd, 4th, ...) an
+//   operand of an instruction with PP set is moved to the other half of its
+//   BRAM (slot XOR 32 = row XOR 256) if its memory is in the ping/pong mask
+//   of the innermost loop. Outside a loop PP has no effect.
+//
+// Events are 4-bit counters (saturating at 15), so two DMA transfers that
+// finish before a WAIT are both counted. They are not cleared by RUN; the
+// ARM clears them through the EVENT register before a stream starts.
 //
 // ---------------------------------------------------------------- exceptions
 //   A fault stops the program, sets PROG_STATUS.FAULT, EXC_CAUSE, EXC_PC
 //   (address of the faulting instruction) and raises the interrupt.
 //   1 ILLEGAL   TRAP or opcode not implemented
 //   2 OPERAND   wrong memory in an operand, or reserved FLAGS bits set,
-//               MOV with source = destination memory or the scalar memory
+//               MOV with source = destination memory or the scalar memory,
+//               LOOP end not after the LOOP / outside the memory, event > 7
 //   3 SIZE      CFG size not a multiple of N / zero, or a matrix does not
 //               fit in its BRAM from the given slot; MOV of 0 slots or
-//               past the end of a memory
-//   4 PC        ran past the last instruction without END
-//   5 ABORT     PROG_CTRL.ABORT written (taken after the current instruction)
+//               past the end of a memory; LOOP count 0
+//   4 PC        ran past the last instruction without END, or PROG_ENTRY
+//               beyond the memory
+//   5 ABORT     PROG_CTRL.ABORT written (taken after the current instruction,
+//               or at once during a WAIT)
+//   6 LOOP      a fifth nested LOOP, or an inner loop ending after its outer loop
+//   7 TIMEOUT   WAIT timed out
 //
 // ---------------------------------------------------------------- timing
-//   FETCH -> DECODE -> (CFG: next) | (MMUL: CHK1 -> CHK2 -> ISSUE -> WAIT)
-//                                  | (MOV: VWAIT)
-//   6 clocks of overhead per MMUL; the size check is pipelined over two
+//   FETCH -> DECODE -> (CFG, WAIT, SIGNAL: NEXT) | (LOOP: FETCH)
+//                    | (MMUL: CHK1 -> CHK2 -> ISSUE -> WAIT -> NEXT)
+//                    | (MOV: VWAIT -> NEXT)
+//   NEXT goes back to the loop start, leaves a finished loop, or steps the
+//   PC. 7 clocks of overhead per MMUL; the size check is pipelined over two
 //   clocks like in ctrl_regs so the 125 MHz timing is kept.
-//   MOV of n rows: n + 4 clocks in the vector_unit + 3 clocks here.
+//   MOV of n rows: n + 4 clocks in the vector_unit + 4 clocks here.
 // ============================================================================
 (* use_dsp = "no" *)              // 8x8 size products in LUTs: keep DSPs for the PEs
 module mm_prog_ctrl #(
@@ -110,7 +144,7 @@ module mm_prog_ctrl #(
     output wire [7:0]                prog_pc,
     output wire [7:0]                exc_pc,
     output reg  [3:0]                exc_cause,
-    output reg                       prog_irq,   // 1-clock pulse: END or fault
+    output reg                       prog_irq,   // 1-clock pulse: END, fault or SIGNAL
     // ---------------- to / from vector_unit (v2.4)
     output reg                       vu_start,
     output reg  [1:0]                vu_src_mem,
@@ -119,7 +153,18 @@ module mm_prog_ctrl #(
     output reg  [$clog2(DEPTH)-1:0] vu_dst_row,
     output reg  [$clog2(DEPTH):0]   vu_rows,
     input  wire                      vu_busy,
-    input  wire                      vu_done
+    input  wire                      vu_done,
+    // ---------------- v2.7: events, signals, loops (from / to ctrl_regs, loaders)
+    input  wire [7:0]                ev_inc,      // EVENT write bits 7:0 (1-clock pulses)
+    input  wire [7:0]                ev_clr,      // EVENT write bits 15:8 (1-clock pulses)
+    input  wire                      load_a_done, // stream_loader_a: DMA transfer finished
+    input  wire                      load_b_done, // stream_loader_b: DMA transfer finished
+    input  wire [7:0]                sig_clr,     // SIG_FLAGS write-1-to-clear
+    output wire [31:0]               ev_count,    // 8 x 4-bit event counters
+    output reg  [7:0]                sig_flags,
+    output reg  [15:0]               sig_count,   // SIGNALs since RUN
+    output wire                      prog_waiting,
+    output wire [2:0]                loop_depth
 );
     localparam LB  = $clog2(N);
     localparam AB  = $clog2(DEPTH);
@@ -127,11 +172,14 @@ module mm_prog_ctrl #(
     wire rst = ~aresetn;
 
     // ---------------------------------------------------------- ISA constants
-    localparam [3:0] OP_TRAP = 4'd0, OP_END = 4'd1, OP_CFG = 4'd2, OP_MOV = 4'd4, OP_MMUL = 4'd10;
+    localparam [3:0] OP_TRAP = 4'd0, OP_END = 4'd1, OP_CFG = 4'd2, OP_MOV = 4'd4, OP_MMUL = 4'd10,
+                     OP_LOOP = 4'd12, OP_WAIT = 4'd13, OP_SIGNAL = 4'd14;
     localparam [1:0] MEM_A = 2'd0, MEM_B = 2'd1, MEM_C = 2'd2, MEM_S = 2'd3;
     localparam       NSLOT = DEPTH / N;           // slots per memory (64)
+    localparam [5:0] HSLOT = NSLOT / 2;           // slot offset of the upper half (32)
     localparam [3:0] EXC_NONE = 4'd0, EXC_ILLEGAL = 4'd1, EXC_OPERAND = 4'd2,
-                     EXC_SIZE = 4'd3, EXC_PC = 4'd4, EXC_ABORT = 4'd5;
+                     EXC_SIZE = 4'd3, EXC_PC = 4'd4, EXC_ABORT = 4'd5,
+                     EXC_LOOP = 4'd6, EXC_TIMEOUT = 4'd7;
 
     // ---------------------------------------------------------- instruction memory
     // LUTRAM, one write port (AXI) and two asynchronous read ports (PC, AXI read-back).
@@ -148,9 +196,10 @@ module mm_prog_ctrl #(
     assign imem_rdata = imem[imem_raddr[IAW-1:0]];
 
     // ---------------------------------------------------------- state
-    localparam [2:0] S_IDLE = 3'd0, S_FETCH = 3'd1, S_DECODE = 3'd2, S_CHK1 = 3'd3,
-                     S_CHK2 = 3'd4, S_ISSUE = 3'd5, S_WAIT = 3'd6, S_VWAIT = 3'd7;
-    reg  [2:0]    state;
+    localparam [3:0] S_IDLE = 4'd0, S_FETCH = 4'd1, S_DECODE = 4'd2, S_CHK1 = 4'd3,
+                     S_CHK2 = 4'd4, S_ISSUE = 4'd5, S_WAIT = 4'd6, S_VWAIT = 4'd7,
+                     S_NEXT = 4'd8, S_EVWAIT = 4'd9;
+    reg  [3:0]    state;
     reg  [7:0]    pc, epc;
     reg  [31:0]   ir;
     reg  [7:0]    cm, cn, ck;                 // sizes set by CFG
@@ -158,6 +207,8 @@ module mm_prog_ctrl #(
     reg           p_ta, p_qs, p_start, abort_req;
     reg  [15:0]   mk_r, kn_r, mn_r;
     reg           dims_ok_r;
+    reg  [25:0]   tmo_cnt;                    // WAIT timeout, counts clocks down
+    reg           tmo_on;
 
     wire [31:0]   imem_pc = imem[pc[IAW-1:0]];
 
@@ -166,6 +217,26 @@ module mm_prog_ctrl #(
     wire [7:0]    rd  = ir[23:16];
     wire [7:0]    rs1 = ir[15:8];
     wire [7:0]    rs2 = ir[7:0];
+
+    // ---------------------------------------------------------- loop stack (4 levels)
+    reg  [7:0]    ls_start [0:3];
+    reg  [7:0]    ls_end   [0:3];
+    reg  [7:0]    ls_cnt   [0:3];             // passes still to run, including this one
+    reg  [2:0]    ls_mask  [0:3];             // ping/pong memories {C, B, A}
+    reg  [3:0]    ls_odd;                     // this pass is the 2nd, 4th, ...
+    reg  [2:0]    sp;                         // 0 = no loop, 1..4 = depth
+    wire [1:0]    top     = sp[1:0] - 2'd1;   // innermost loop (valid when sp != 0)
+    wire          in_loop = (sp != 3'd0);
+
+    // ---------------------------------------------------------- ping/pong operands
+    wire [3:0]    pp_mask = in_loop ? {1'b0, ls_mask[top]} : 4'b0000;
+    wire          pp_on   = flg[3] && in_loop && ls_odd[top];
+    wire          flip_rd  = pp_on && pp_mask[rd[7:6]];
+    wire          flip_rs1 = pp_on && pp_mask[rs1[7:6]];
+    wire          flip_rs2 = pp_on && pp_mask[rs2[7:6]];
+    wire [5:0]    s_rd  = rd[5:0]  ^ (flip_rd  ? HSLOT : 6'd0);   // effective slots
+    wire [5:0]    s_rs1 = rs1[5:0] ^ (flip_rs1 ? HSLOT : 6'd0);
+    wire [5:0]    s_rs2 = rs2[5:0] ^ (flip_rs2 ? HSLOT : 6'd0);
 
     function dim_ok;
         input [7:0] d;
@@ -187,35 +258,64 @@ module mm_prog_ctrl #(
     wire [17:0] c_end = {{(18-AB){1'b0}}, pcb} + (mn_r >> LB);
 
     // operand checks for MMUL (decoded from ir)
-    wire mmul_operands_ok = (flg[3:2] == 2'b00) &&
-                            (rd[7:6]  == MEM_C) && (rs1[7:6] == MEM_A) && (rs2[7:6] == MEM_B) &&
-                            (slot_row(rd[5:0])  < DEPTH) &&
-                            (slot_row(rs1[5:0]) < DEPTH) &&
-                            (slot_row(rs2[5:0]) < DEPTH);
+    wire mmul_operands_ok = (flg[2] == 1'b0) &&
+                            (rd[7:6]  == MEM_C) && (rs1[7:6] == MEM_A) && (rs2[7:6] == MEM_B);
 
     // operand / size checks for MOV: RD = {dst mem, slot}, RS1 = {src mem, slot}, RS2 = slots
-    wire [8:0] mov_src_end = {3'b000, rs1[5:0]} + {1'b0, rs2};
-    wire [8:0] mov_dst_end = {3'b000, rd[5:0]}  + {1'b0, rs2};
-    wire mov_operands_ok = (flg == 4'd0) && (rd[7:6] != MEM_S) && (rs1[7:6] != MEM_S) &&
+    wire [8:0] mov_src_end = {3'b000, s_rs1} + {1'b0, rs2};
+    wire [8:0] mov_dst_end = {3'b000, s_rd}  + {1'b0, rs2};
+    wire mov_operands_ok = (flg[2:0] == 3'd0) && (rd[7:6] != MEM_S) && (rs1[7:6] != MEM_S) &&
                            (rd[7:6] != rs1[7:6]);
     wire mov_size_ok     = (rs2 != 8'd0) && (mov_src_end <= NSLOT) && (mov_dst_end <= NSLOT);
 
+    // LOOP checks: RD = count, RS1 = last instruction of the body, FLAGS[2:0] = ping/pong mask
+    wire loop_operands_ok = (flg[3] == 1'b0) && (rs2 == 8'd0) && (rs1 > pc) && (rs1 < IDEPTH);
+    wire loop_nest_ok     = (sp != 3'd4) && (!in_loop || rs1 <= ls_end[top]);
+
+    // ---------------------------------------------------------- events (8 x 4-bit counters)
+    wire [2:0]    ev_n     = rd[2:0];
+    wire [3:0]    ev_sel   = ev_count[{ev_n, 2'b00} +: 4];
+    wire          ev_avail = (ev_sel != 4'd0);
+    wire          wait_ok  = (flg == 4'd0) && (rd[7:3] == 5'd0);
+    // WAIT takes one count of event ev_n in this clock
+    wire          ev_take  = (state == S_DECODE && opc == OP_WAIT && wait_ok && ev_avail) ||
+                             (state == S_EVWAIT && !abort_req && ev_avail);
+    wire [7:0]    ev_hw    = {load_b_done, load_a_done, 6'd0};
+
+    genvar ge;
+    generate
+        for (ge = 0; ge < 8; ge = ge + 1) begin : g_ev
+            reg  [3:0] cnt;
+            wire inc = ev_inc[ge] | ev_hw[ge];
+            wire dec = ev_take && (ev_n == ge);
+            always @(posedge aclk) begin
+                if (rst || ev_clr[ge])          cnt <= 4'd0;
+                else if (inc && !dec)           cnt <= (cnt == 4'd15) ? 4'd15 : cnt + 4'd1;
+                else if (dec && !inc)           cnt <= cnt - 4'd1;
+            end
+            assign ev_count[4*ge +: 4] = cnt;
+        end
+    endgenerate
+
     // ---------------------------------------------------------- outputs
-    assign start    = prog_running ? p_start : r_start;
-    assign dim_m    = prog_running ? cm      : r_dim_m;
-    assign dim_n    = prog_running ? cn      : r_dim_n;
-    assign dim_k    = prog_running ? ck      : r_dim_k;
-    assign a_base   = prog_running ? pab     : r_a_base;
-    assign b_base   = prog_running ? pbb     : r_b_base;
-    assign c_base   = prog_running ? pcb     : r_c_base;
-    assign ta       = prog_running ? p_ta    : r_ta;
-    assign qshift   = prog_running ? p_qs    : r_qshift;
-    assign busy     = seq_busy | prog_running | vu_busy;
-    assign reg_done = seq_done & ~prog_running;
-    assign prog_pc  = pc;
-    assign exc_pc   = epc;
+    assign start        = prog_running ? p_start : r_start;
+    assign dim_m        = prog_running ? cm      : r_dim_m;
+    assign dim_n        = prog_running ? cn      : r_dim_n;
+    assign dim_k        = prog_running ? ck      : r_dim_k;
+    assign a_base       = prog_running ? pab     : r_a_base;
+    assign b_base       = prog_running ? pbb     : r_b_base;
+    assign c_base       = prog_running ? pcb     : r_c_base;
+    assign ta           = prog_running ? p_ta    : r_ta;
+    assign qshift       = prog_running ? p_qs    : r_qshift;
+    assign busy         = seq_busy | prog_running | vu_busy;
+    assign reg_done     = seq_done & ~prog_running;
+    assign prog_pc      = pc;
+    assign exc_pc       = epc;
+    assign prog_waiting = (state == S_EVWAIT);
+    assign loop_depth   = sp;
 
     // ---------------------------------------------------------- FSM
+    integer li;
     always @(posedge aclk) begin
         if (rst) begin
             state <= S_IDLE;  pc <= 8'd0;  epc <= 8'd0;  ir <= 32'd0;
@@ -227,10 +327,17 @@ module mm_prog_ctrl #(
             exc_cause <= EXC_NONE;  prog_irq <= 1'b0;
             vu_start <= 1'b0;  vu_src_mem <= MEM_C;  vu_dst_mem <= MEM_B;
             vu_src_row <= {AB{1'b0}};  vu_dst_row <= {AB{1'b0}};  vu_rows <= {(AB+1){1'b0}};
+            sp <= 3'd0;  ls_odd <= 4'd0;
+            for (li = 0; li < 4; li = li + 1) begin
+                ls_start[li] <= 8'd0;  ls_end[li] <= 8'd0;  ls_cnt[li] <= 8'd0;  ls_mask[li] <= 3'd0;
+            end
+            sig_flags <= 8'd0;  sig_count <= 16'd0;
+            tmo_cnt <= 26'd0;  tmo_on <= 1'b0;
         end else begin
-            p_start  <= 1'b0;
-            prog_irq <= 1'b0;
-            vu_start <= 1'b0;
+            p_start   <= 1'b0;
+            prog_irq  <= 1'b0;
+            vu_start  <= 1'b0;
+            sig_flags <= sig_flags & ~sig_clr;
             if (prog_abort && prog_running) abort_req <= 1'b1;
 
             case (state)
@@ -244,6 +351,10 @@ module mm_prog_ctrl #(
                     prog_sat     <= 1'b0;
                     exc_cause    <= EXC_NONE;
                     abort_req    <= 1'b0;
+                    sp           <= 3'd0;
+                    ls_odd       <= 4'd0;
+                    sig_flags    <= 8'd0;
+                    sig_count    <= 16'd0;
                     state        <= S_FETCH;
                 end
 
@@ -273,13 +384,7 @@ module mm_prog_ctrl #(
                         exc_cause <= EXC_OPERAND;  epc <= pc;  state <= S_IDLE;
                     end else begin
                         cm <= rd;  cn <= rs1;  ck <= rs2;
-                        if (pc == IDEPTH - 1) begin
-                            prog_running <= 1'b0;  prog_fault <= 1'b1;  prog_irq <= 1'b1;
-                            exc_cause <= EXC_PC;  epc <= pc;  state <= S_IDLE;
-                        end else begin
-                            pc    <= pc + 8'd1;
-                            state <= S_FETCH;
-                        end
+                        state <= S_NEXT;
                     end
                 OP_MMUL:
                     if (!mmul_operands_ok) begin
@@ -288,9 +393,9 @@ module mm_prog_ctrl #(
                     end else begin
                         p_qs  <= flg[0];
                         p_ta  <= flg[1];
-                        pab   <= slot_row(rs1[5:0]);
-                        pbb   <= slot_row(rs2[5:0]);
-                        pcb   <= slot_row(rd[5:0]);
+                        pab   <= slot_row(s_rs1);
+                        pbb   <= slot_row(s_rs2);
+                        pcb   <= slot_row(s_rd);
                         state <= S_CHK1;
                     end
                 OP_MOV:                              // v2.4: row copy in the vector_unit
@@ -302,12 +407,53 @@ module mm_prog_ctrl #(
                         exc_cause <= EXC_SIZE;  epc <= pc;  state <= S_IDLE;
                     end else begin
                         vu_src_mem <= rs1[7:6];
-                        vu_src_row <= slot_row(rs1[5:0]);
+                        vu_src_row <= slot_row(s_rs1);
                         vu_dst_mem <= rd[7:6];
-                        vu_dst_row <= slot_row(rd[5:0]);
+                        vu_dst_row <= slot_row(s_rd);
                         vu_rows    <= rs2 << LB;      // slots -> rows (at most DEPTH)
                         vu_start   <= 1'b1;           // seen by the vector_unit next clock
                         state      <= S_VWAIT;
+                    end
+                OP_LOOP:                             // v2.7: push a loop
+                    if (!loop_operands_ok) begin
+                        prog_running <= 1'b0;  prog_fault <= 1'b1;  prog_irq <= 1'b1;
+                        exc_cause <= EXC_OPERAND;  epc <= pc;  state <= S_IDLE;
+                    end else if (rd == 8'd0) begin
+                        prog_running <= 1'b0;  prog_fault <= 1'b1;  prog_irq <= 1'b1;
+                        exc_cause <= EXC_SIZE;  epc <= pc;  state <= S_IDLE;
+                    end else if (!loop_nest_ok) begin
+                        prog_running <= 1'b0;  prog_fault <= 1'b1;  prog_irq <= 1'b1;
+                        exc_cause <= EXC_LOOP;  epc <= pc;  state <= S_IDLE;
+                    end else begin
+                        ls_start[sp[1:0]] <= pc + 8'd1;
+                        ls_end[sp[1:0]]   <= rs1;
+                        ls_cnt[sp[1:0]]   <= rd;
+                        ls_mask[sp[1:0]]  <= flg[2:0];
+                        ls_odd[sp[1:0]]   <= 1'b0;
+                        sp                <= sp + 3'd1;
+                        pc                <= pc + 8'd1;  // the body follows (rs1 > pc)
+                        state             <= S_FETCH;
+                    end
+                OP_WAIT:                             // v2.7: wait for an event
+                    if (!wait_ok) begin
+                        prog_running <= 1'b0;  prog_fault <= 1'b1;  prog_irq <= 1'b1;
+                        exc_cause <= EXC_OPERAND;  epc <= pc;  state <= S_IDLE;
+                    end else if (ev_avail) begin
+                        state <= S_NEXT;             // count taken by ev_take
+                    end else begin
+                        tmo_on  <= ({rs1, rs2} != 16'd0);
+                        tmo_cnt <= {rs1, rs2, 10'h3FF};
+                        state   <= S_EVWAIT;
+                    end
+                OP_SIGNAL:                           // v2.7: interrupt, keep running
+                    if (flg != 4'd0 || rd[7:3] != 5'd0) begin
+                        prog_running <= 1'b0;  prog_fault <= 1'b1;  prog_irq <= 1'b1;
+                        exc_cause <= EXC_OPERAND;  epc <= pc;  state <= S_IDLE;
+                    end else begin
+                        sig_flags <= (sig_flags & ~sig_clr) | (8'd1 << rd[2:0]);
+                        sig_count <= sig_count + 16'd1;
+                        prog_irq  <= 1'b1;
+                        state     <= S_NEXT;
                     end
                 default: begin                       // TRAP and not yet implemented
                     prog_running <= 1'b0;  prog_fault <= 1'b1;  prog_irq <= 1'b1;
@@ -342,25 +488,46 @@ module mm_prog_ctrl #(
             S_WAIT:
                 if (seq_done) begin
                     prog_sat <= prog_sat | wb_sat;
-                    if (pc == IDEPTH - 1) begin
-                        prog_running <= 1'b0;  prog_fault <= 1'b1;  prog_irq <= 1'b1;
-                        exc_cause <= EXC_PC;  epc <= pc;  state <= S_IDLE;
-                    end else begin
-                        pc    <= pc + 8'd1;
-                        state <= S_FETCH;
-                    end
+                    state    <= S_NEXT;
                 end
 
             // ------------------------------------------------ wait for the last copied row
             S_VWAIT:
-                if (vu_done) begin
-                    if (pc == IDEPTH - 1) begin
-                        prog_running <= 1'b0;  prog_fault <= 1'b1;  prog_irq <= 1'b1;
-                        exc_cause <= EXC_PC;  epc <= pc;  state <= S_IDLE;
+                if (vu_done) state <= S_NEXT;
+
+            // ------------------------------------------------ v2.7: wait for an event
+            S_EVWAIT:
+                if (abort_req) begin
+                    prog_running <= 1'b0;  prog_fault <= 1'b1;  prog_irq <= 1'b1;
+                    exc_cause <= EXC_ABORT;  epc <= pc;  state <= S_IDLE;
+                end else if (ev_avail) begin
+                    state <= S_NEXT;              // count taken by ev_take
+                end else if (tmo_on && tmo_cnt == 26'd0) begin
+                    prog_running <= 1'b0;  prog_fault <= 1'b1;  prog_irq <= 1'b1;
+                    exc_cause <= EXC_TIMEOUT;  epc <= pc;  state <= S_IDLE;
+                end else if (tmo_on) begin
+                    tmo_cnt <= tmo_cnt - 26'd1;
+                end
+
+            // ------------------------------------------------ next instruction
+            // end of the innermost loop body: go back or leave the loop (and check
+            // the loop around it at the same address); otherwise PC + 1
+            S_NEXT:
+                if (in_loop && pc == ls_end[top]) begin
+                    if (ls_cnt[top] != 8'd1) begin
+                        ls_cnt[top] <= ls_cnt[top] - 8'd1;
+                        ls_odd[top] <= ~ls_odd[top];
+                        pc          <= ls_start[top];
+                        state       <= S_FETCH;
                     end else begin
-                        pc    <= pc + 8'd1;
-                        state <= S_FETCH;
+                        sp <= sp - 3'd1;          // stay in S_NEXT for the outer loop
                     end
+                end else if (pc == IDEPTH - 1) begin
+                    prog_running <= 1'b0;  prog_fault <= 1'b1;  prog_irq <= 1'b1;
+                    exc_cause <= EXC_PC;  epc <= pc;  state <= S_IDLE;
+                end else begin
+                    pc    <= pc + 8'd1;
+                    state <= S_FETCH;
                 end
 
             default: state <= S_IDLE;
