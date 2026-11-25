@@ -1,6 +1,7 @@
 /* ==========================================================================
  * lms_prog.c - Block-LMS on the accelerator: v2 flow vs v2.4 program flow
  *              vs v2.7 stream (all blocks from one RUN)
+ *              vs v2.5 lanes (stream with the update as one VAXPY)
  *
  * Needs the v2.4 bitstream; flow (c) needs v2.7 (skipped otherwise). Vitis: put THIS file, lms_data.h (from
  * gen_lms_data.py), ../simd_drv.c, ../simd_drv.h, ../simd_isa.h and
@@ -23,6 +24,12 @@
  *                   it no longer needs that half. Meanwhile the ARM builds
  *                   and loads the next Xaug into the other half. Per block
  *                   the ARM only loads Xaug; w is read once at the end.
+ * (d) v2.5 lanes  : as (c), but the weight update is ONE vector instruction
+ *                   VAXPY w = w + (-mu) * g  (Q15, same rounding as the
+ *                   reference) instead of the [I/2 I/2 -mu*I] multiply and
+ *                   four MOVs; g is read straight from Matrix C. Bit-exact
+ *                   only for one sub-block per block (S = 1), so it is
+ *                   skipped otherwise. Needs HWCFG feature level 8.
  *
  * Program for one sub-block s (entry address ENTRY(s)):
  *     CFG  LS, 8, KX
@@ -355,6 +362,64 @@ static XTime run_stream(uint32_t *cycles)
     return t1 - t0;
 }
 
+
+/* ============================================================ (d) v2.5: stream with VAXPY update */
+static const char *vaxpy_problem(void)
+{
+    const char *why = stream_problem();
+    if (why) return why;
+    if (simd_hw_minor() < 8) return "needs the v2.5 vector lanes (HWCFG feature level 8)";
+    if (S != 1)              return "VAXPY update is bit-exact only with one sub-block (LMS_SUB = LMS_L)";
+    return 0;
+}
+
+/* SETS s1 = -mu; LOOP NB { WAIT; r; MOV r; g; SIGNAL; VAXPY w += s1*g }; MOV w -> C; END */
+static int build_vaxpy_program(void)
+{
+    int n = 0;
+    prog[n++] = I_SETS(1, -MUQ);
+    prog[n++] = 0;                                        /* LOOP, patched below */
+    prog[n++] = I_WAIT(EV_LOAD_A, WAIT_TMO);
+    prog[n++] = I_CFG(LS, 8, KX);
+    prog[n++] = I_MMUL(F_Q15 | F_TA | F_PP, C1_BASE, XA_BASE, W1_BASE);   /* r = Xᵀw - d   */
+    prog[n++] = I_MOV(MEM_B, R_BASE, MEM_C, C1_BASE, LS);
+    prog[n++] = I_CFG(P, 8, LS);                                          /* also P rows   */
+    prog[n++] = I_MMUL(F_Q15 | F_PP, C2_BASE, XA_BASE, R_BASE);           /* g = X r       */
+    prog[n++] = I_SIGNAL(0);                                              /* A half free   */
+    prog[n++] = I_VAXPY(F_Q15, 1, SIMD_OPND(MEM_B, W1_BASE), SIMD_OPND(MEM_B, W1_BASE),
+                        SIMD_OPND(MEM_C, C2_BASE));                       /* w += -mu * g  */
+    prog[1] = I_LOOP(NB, n - 1, PP_A);
+    prog[n++] = I_MOV(MEM_C, C3_BASE, MEM_B, W1_BASE, P);                 /* w -> C for DMA */
+    prog[n++] = I_END();
+    return n;
+}
+
+static XTime run_vaxpy(uint32_t *cycles)
+{
+    XTime t0, t1;
+    simd_prog_result_t r;
+
+    CHK(simd_prog_load(prog, build_vaxpy_program()), "VAXPY program load");
+    hw_reset_state();                                     /* K1, w = 0 (A3 not needed) */
+    simd_event_clear(0xFF);
+
+    XTime_GetTime(&t0);
+    build_xaug(0, 0);
+    CHK(simd_load(SIMD_MAT_A, xaug_buf, ROWS(KX * LS), XA_BASE), "Xaug 0");
+    CHK(simd_prog_start(), "VAXPY RUN");
+    for (int b = 1; b < NB; b++) {
+        if (b >= 2) CHK(simd_wait_signal((uint32_t)(b - 1), TMO), "wait SIGNAL");
+        build_xaug(b, 0);
+        CHK(simd_load(SIMD_MAT_A, xaug_buf, ROWS(KX * LS), (b & 1) * XA_PONG), "Xaug b");
+    }
+    CHK(simd_wait(SIMD_EV_PROG, TMO), "VAXPY END");
+    XTime_GetTime(&t1);
+    simd_prog_result(&r);
+    *cycles = r.cycles;
+    CHK(simd_unload(w_buf, P, C3_BASE), "final w -> DDR");
+    return t1 - t0;
+}
+
 /* ============================================================ main */
 int main(void)
 {
@@ -463,6 +528,29 @@ int main(void)
                    us(t_s) / NB, S, (double)irq_s / NB, (unsigned long)(cyc / NB));
             printf("speed-up v2.7 vs v2 flow: %.2fx, vs ARM only: %.2fx\r\n",
                    t_s ? (double)t_v2 / t_s : 0.0, t_s ? (double)t_arm / t_s : 0.0);
+        }
+    }
+
+    /* ---------------- (d) v2.5 lanes: VAXPY update */
+    {
+        const char *why = vaxpy_problem();
+        if (why) {
+            printf("\r\nv2.5 VAXPY stream skipped: %s\r\n", why);
+        } else {
+            uint32_t cyc;
+            int w_ok = 1, py_ok = 1;
+            XTime t_x = run_vaxpy(&cyc);
+            for (int k = 0; k < P; k++) {
+                if (w_buf[k * 8] != ref_hist[NB - 1][k]) w_ok = 0;
+                if (w_buf[k * 8] != lms_w_expect[k])     py_ok = 0;
+            }
+            printf("\r\nv2.5 stream + VAXPY update: %d blocks from ONE RUN\r\n", NB);
+            printf("v2.5 VAXPY vs ARM   : %s (final w after %d blocks)\r\n", w_ok ? "PASS" : "FAIL", NB);
+            printf("v2.5 VAXPY vs Python: %s\r\n", py_ok ? "PASS (bit-exact)" : "FAIL");
+            printf("v2.5 VAXPY     %8.2f us   %6d                (%lu PL cycles per block)\r\n",
+                   us(t_x) / NB, S, (unsigned long)(cyc / NB));
+            printf("speed-up v2.5 VAXPY vs v2 flow: %.2fx, vs ARM only: %.2fx\r\n",
+                   t_x ? (double)t_v2 / t_x : 0.0, t_x ? (double)t_arm / t_x : 0.0);
         }
     }
     printf("===== done =====\r\n");

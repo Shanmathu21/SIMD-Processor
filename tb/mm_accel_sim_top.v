@@ -85,8 +85,11 @@ module mm_accel_sim_top #(
     // vector_unit (v2.4)
     wire [7:0]    prog_entry;
     wire          vu_start, vu_busy, vu_done;
-    wire [1:0]    vu_src_mem, vu_dst_mem;
-    wire [AB-1:0] vu_src_row, vu_dst_row;
+    wire [1:0]    vu_src_mem, vu_dst_mem, vu_src2_mem;
+    wire [AB-1:0] vu_src_row, vu_dst_row, vu_src2_row;
+    wire [2:0]    vu_op;
+    wire          vu_q15;
+    wire [DW-1:0] vu_s1, vu_s2, vu_k;
     wire [AB:0]   vu_rows;
     wire          vu_a_en, vu_a_we, vu_b_en, vu_b_we, vu_c_en, vu_c_we;
     wire [AB-1:0] vu_a_addr, vu_b_addr, vu_c_addr;
@@ -164,8 +167,11 @@ module mm_accel_sim_top #(
         .prog_running(prog_running), .prog_done(prog_done), .prog_fault(prog_fault),
         .prog_sat(prog_sat), .prog_pc(prog_pc), .exc_pc(exc_pc), .exc_cause(exc_cause),
         .prog_irq(prog_irq),
-        .vu_start(vu_start), .vu_src_mem(vu_src_mem), .vu_src_row(vu_src_row),
+        .vu_start(vu_start), .vu_op(vu_op), .vu_q15(vu_q15),
+        .vu_src_mem(vu_src_mem), .vu_src_row(vu_src_row),
+        .vu_src2_mem(vu_src2_mem), .vu_src2_row(vu_src2_row),
         .vu_dst_mem(vu_dst_mem), .vu_dst_row(vu_dst_row), .vu_rows(vu_rows),
+        .vu_s1(vu_s1), .vu_s2(vu_s2), .vu_k(vu_k),
         .vu_busy(vu_busy), .vu_done(vu_done),
         .ev_inc(ev_inc), .ev_clr(ev_clr), .load_a_done(load_a_done), .load_b_done(load_b_done),
         .sig_clr(sig_clr), .ev_count(ev_count), .sig_flags(sig_flags), .sig_count(sig_count),
@@ -174,8 +180,11 @@ module mm_accel_sim_top #(
 
     mm_vector_unit #(.N(N), .DW(DW), .DEPTH(DEPTH)) vector_unit (
         .aclk(aclk), .aresetn(aresetn),
-        .vu_start(vu_start), .vu_src_mem(vu_src_mem), .vu_src_row(vu_src_row),
+        .vu_start(vu_start), .vu_op(vu_op), .vu_q15(vu_q15),
+        .vu_src_mem(vu_src_mem), .vu_src_row(vu_src_row),
+        .vu_src2_mem(vu_src2_mem), .vu_src2_row(vu_src2_row),
         .vu_dst_mem(vu_dst_mem), .vu_dst_row(vu_dst_row), .vu_rows(vu_rows),
+        .vu_s1(vu_s1), .vu_s2(vu_s2), .vu_k(vu_k),
         .vu_busy(vu_busy), .vu_done(vu_done),
         .vu_a_en(vu_a_en), .vu_a_we(vu_a_we), .vu_a_addr(vu_a_addr), .vu_a_wdata(vu_a_wdata),
         .a_rddata(feed_a),

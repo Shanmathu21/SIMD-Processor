@@ -26,7 +26,13 @@
  *   TEST 13 8 chunks streamed with one RUN: WAIT on the DMA, PP halves, SIGNAL
  *   TEST 14 WAIT blocks until the ARM sets an event
  *   TEST 15 exceptions: WAIT timeout, LOOP depth / nesting / count, ABORT in a WAIT
- * Copy simd_isa.h too: it has the v2.7 instruction macros.
+ *  v2.5 vector lanes (HWCFG feature level 8; skipped otherwise):
+ *   TEST 16 VADD, VSUB, VMUL, VAXPY (Q15 / integer), bit-exact against the ARM
+ *   TEST 17 shared-port schedules (T = 1, 2, 3) and in-place VAXPY
+ *   TEST 18 scalar sources (scale, add a scalar, s + k*x)
+ *   TEST 19 vector exceptions
+ *   TEST 20 64x64 matrix add: PL cycles vs ARM time
+ * Copy simd_isa.h too: it has the v2.7 / v2.5 instruction macros.
  * ========================================================================== */
 #include <stdio.h>
 #include <stdint.h>
@@ -149,6 +155,20 @@ static void mul_ref(const int16_t *a, const int16_t *b, int16_t *c, int m, int n
             for (int kk = 0; kk < k; kk++) acc += (int32_t)a[i * k + kk] * b[kk * n + j];
             c[i * n + j] = sat16((acc + 16384) >> 15);
         }
+}
+
+/* v2.5 lane model: op 1 VADD, 2 VSUB, 3 VMUL, 4 VAXPY (a + k*b); q = Q15 */
+static int16_t vref(int op, int q, int32_t a, int32_t b, int32_t k)
+{
+    int64_t t;
+    switch (op) {
+    case 1:  return sat16((int64_t)a + b);
+    case 2:  return sat16((int64_t)a - b);
+    case 3:  t = (int64_t)a * b;
+             return q ? sat16((t + 16384) >> 15) : sat16(t);
+    default: t = q ? (int64_t)a * 32768 + (int64_t)k * b : (int64_t)a + (int64_t)k * b;
+             return q ? sat16((t + 16384) >> 15) : sat16(t);
+    }
 }
 
 /* C rows [c_row, c_row + rows) = 0, done by the hardware (A x zero matrix),
@@ -553,6 +573,128 @@ int main(void)
             simd_prog_result(&r);
             result("TEST 15e ABORT during a WAIT -> ABORT @0",
                    ok && err == SIMD_E_FAULT && r.cause == EXC_ABORT && r.exc_pc == 0);
+        }
+    }
+
+    /* ================================================================ v2.5: vector unit */
+    if (simd_hw_minor() < 8) {
+        printf("\r\n(bitstream without the v2.5 vector lanes: TEST 16-20 skipped)\r\n");
+    } else {
+        /* ------------------------------------------------------ TEST 16 */
+        {
+            uint32_t p[] = { I_CFG(16, 8, 8), I_SETS(0, 12345), I_SETS(1, -3),
+                I_VADD(0,      SIMD_OPND(MEM_C,  0), SIMD_OPND(MEM_A, 0), SIMD_OPND(MEM_B, 0)),
+                I_VSUB(0,      SIMD_OPND(MEM_C, 16), SIMD_OPND(MEM_A, 0), SIMD_OPND(MEM_B, 0)),
+                I_VMUL(F_Q15,  SIMD_OPND(MEM_C, 32), SIMD_OPND(MEM_A, 0), SIMD_OPND(MEM_B, 0)),
+                I_VMUL(0,      SIMD_OPND(MEM_C, 48), SIMD_OPND(MEM_A, 0), SIMD_OPND(MEM_B, 0)),
+                I_VAXPY(F_Q15, 0, SIMD_OPND(MEM_C, 64), SIMD_OPND(MEM_A, 0), SIMD_OPND(MEM_B, 0)),
+                I_VAXPY(0,     1, SIMD_OPND(MEM_C, 80), SIMD_OPND(MEM_A, 0), SIMD_OPND(MEM_B, 0)),
+                I_END() };
+            for (int i = 0; i < 128; i++) {
+                int16_t x = rnd16(32767), y = rnd16(32767);
+                JA[0][i] = x;  JB[0][i] = y;
+                JR[0][0 * 128 + i] = vref(1, 0, x, y, 0);
+                JR[0][1 * 128 + i] = vref(2, 0, x, y, 0);
+                JR[0][2 * 128 + i] = vref(3, 1, x, y, 0);
+                JR[0][3 * 128 + i] = vref(3, 0, x, y, 0);
+                JR[0][4 * 128 + i] = vref(4, 1, x, y, 12345);
+                JR[0][5 * 128 + i] = vref(4, 0, x, y, -3);
+            }
+            ok = clear_c(0, 96) &&
+                 check(simd_load(SIMD_MAT_A, JA[0], 16, 0), "load A") &&
+                 check(simd_load(SIMD_MAT_B, JB[0], 16, 0), "load B") &&
+                 check(simd_prog_load(p, 10), "prog load") && check(simd_prog_run(TMO), "prog run");
+            simd_prog_result(&r);
+            ok = ok && rows_equal("6 vector ops", 0, 96, JR[0]);
+            printf("  VADD VSUB VMUL(Q15/int) VAXPY(Q15/int), 6 x 16 rows: %lu cycles\r\n",
+                   (unsigned long)r.cycles);
+            result("TEST 16 vector ops on A, B -> C (1 row / clock)", ok);
+        }
+
+        /* ------------------------------------------------------ TEST 17 */
+        {
+            uint32_t p[] = { I_CFG(16, 8, 8), I_SETS(2, -7000),
+                I_VADD(0,         SIMD_OPND(MEM_C,   0), SIMD_OPND(MEM_A, 0), SIMD_OPND(MEM_B, 0)),
+                I_VAXPY(F_Q15, 2, SIMD_OPND(MEM_B,   0), SIMD_OPND(MEM_B, 0), SIMD_OPND(MEM_C, 0)),
+                I_MOV(MEM_C, 200, MEM_B, 0, 16),
+                I_VADD(0,         SIMD_OPND(MEM_C, 104), SIMD_OPND(MEM_A, 0), SIMD_OPND(MEM_A, 0)),
+                I_VADD(0,         SIMD_OPND(MEM_A,   0), SIMD_OPND(MEM_A, 0), SIMD_OPND(MEM_A, 0)),
+                I_MOV(MEM_C, 120, MEM_A, 0, 16),
+                I_END() };
+            for (int i = 0; i < 128; i++) {
+                int16_t x = rnd16(20000), y = rnd16(20000);
+                JA[0][i] = x;  JB[0][i] = y;
+                JR[0][i] = vref(1, 0, x, y, 0);                     /* X + Y          */
+                JR[1][i] = vref(4, 1, y, JR[0][i], -7000);          /* Y + s*(X + Y)  */
+                JR[2][i] = vref(1, 0, x, x, 0);                     /* 2X             */
+            }
+            ok = clear_c(0, 248) &&
+                 check(simd_load(SIMD_MAT_A, JA[0], 16, 0), "load A") &&
+                 check(simd_load(SIMD_MAT_B, JB[0], 16, 0), "load B") &&
+                 check(simd_prog_load(p, 9), "prog load") && check(simd_prog_run(TMO), "prog run");
+            ok = ok && rows_equal("C = A + B (T=1)",         0,   16, JR[0]) &&
+                       rows_equal("B = B + s*C in place",    200, 16, JR[1]) &&
+                       rows_equal("C = A + A (T=2)",         104, 16, JR[2]) &&
+                       rows_equal("A = A + A in place (T=3)", 120, 16, JR[2]);
+            result("TEST 17 shared-port schedules T = 1, 2, 3, in place", ok);
+        }
+
+        /* ------------------------------------------------------ TEST 18 */
+        {
+            uint32_t p[] = { I_CFG(16, 8, 8), I_SETS(2, 16384), I_SETS(3, 100),
+                I_VMUL(F_Q15,     SIMD_OPND(MEM_C,  0), SIMD_OPND(MEM_A, 0), SIMD_SREG(2)),
+                I_VADD(0,         SIMD_OPND(MEM_C, 16), SIMD_OPND(MEM_A, 0), SIMD_SREG(3)),
+                I_VAXPY(F_Q15, 2, SIMD_OPND(MEM_C, 32), SIMD_SREG(3),        SIMD_OPND(MEM_A, 0)),
+                I_END() };
+            for (int i = 0; i < 128; i++) {
+                int16_t x = rnd16(32767);
+                JA[0][i] = x;
+                JR[0][0 * 128 + i] = vref(3, 1, x, 16384, 0);       /* 0.5 x     */
+                JR[0][1 * 128 + i] = vref(1, 0, x, 100, 0);         /* x + 100   */
+                JR[0][2 * 128 + i] = vref(4, 1, 100, x, 16384);     /* 100 + x/2 */
+            }
+            ok = clear_c(0, 48) &&
+                 check(simd_load(SIMD_MAT_A, JA[0], 16, 0), "load A") &&
+                 check(simd_prog_load(p, 7), "prog load") && check(simd_prog_run(TMO), "prog run") &&
+                 rows_equal("scalar sources", 0, 48, JR[0]);
+            result("TEST 18 scalar sources: scale, add, s + k*x", ok);
+        }
+
+        /* ------------------------------------------------------ TEST 19 */
+        {
+            uint32_t p_dst[]  = { I_CFG(16, 8, 8),
+                                  I_VADD(0, SIMD_SREG(0), SIMD_OPND(MEM_A, 0), SIMD_OPND(MEM_B, 0)), I_END() };
+            uint32_t p_sreg[] = { I_CFG(16, 8, 8),
+                                  I_VMUL(0, SIMD_OPND(MEM_C, 0), SIMD_OPND(MEM_A, 0), (3u << 6) | 4u), I_END() };
+            uint32_t p_size[] = { I_CFG(12, 8, 8),
+                                  I_VADD(0, SIMD_OPND(MEM_C, 0), SIMD_OPND(MEM_A, 0), SIMD_OPND(MEM_B, 0)), I_END() };
+            uint32_t p_rng[]  = { I_CFG(64, 64, 8),
+                                  I_VADD(0, SIMD_OPND(MEM_C, 8), SIMD_OPND(MEM_A, 0), SIMD_OPND(MEM_B, 0)), I_END() };
+            expect_fault("TEST 19a vector destination in S -> OPERAND", p_dst,  3, EXC_OPERAND, 1);
+            expect_fault("TEST 19b scalar register 4 -> OPERAND",       p_sreg, 3, EXC_OPERAND, 1);
+            expect_fault("TEST 19c M = 12 -> SIZE",                     p_size, 3, EXC_SIZE,    1);
+            expect_fault("TEST 19d 512 rows from C row 8 -> SIZE",      p_rng,  3, EXC_SIZE,    1);
+        }
+
+        /* ------------------------------------------------------ TEST 20 */
+        {
+            uint32_t p[] = { I_CFG(64, 64, 8),
+                             I_VADD(0, SIMD_OPND(MEM_C, 0), SIMD_OPND(MEM_A, 0), SIMD_OPND(MEM_B, 0)),
+                             I_END() };
+            XTime t_arm;
+            for (int i = 0; i < MAXE; i++) { JA[0][i] = rnd16(32767);  JB[0][i] = rnd16(32767); }
+            XTime_GetTime(&t0);
+            for (int i = 0; i < MAXE; i++) JR[0][i] = vref(1, 0, JA[0][i], JB[0][i], 0);
+            XTime_GetTime(&t1);
+            t_arm = t1 - t0;
+            ok = check(simd_load(SIMD_MAT_A, JA[0], 512, 0), "load A") &&
+                 check(simd_load(SIMD_MAT_B, JB[0], 512, 0), "load B") &&
+                 check(simd_prog_load(p, 3), "prog load") && check(simd_prog_run(TMO), "prog run");
+            simd_prog_result(&r);
+            ok = ok && rows_equal("64x64 VADD", 0, 512, JR[0]);
+            printf("  4096 saturating adds: %lu PL cycles (%.2f us, %.2f clocks / row), ARM %.2f us\r\n",
+                   (unsigned long)r.cycles, (double)r.cycles / mm_clk_mhz(), r.cycles / 512.0, us(t_arm));
+            result("TEST 20 512-row VADD (64x64 matrix add)", ok);
         }
     }
 
