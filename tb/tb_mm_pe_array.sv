@@ -24,7 +24,10 @@ module tb_mm_pe_array;
     mm_pe_array #(.N(N), .DW(DW), .AW(AW)) dut (
         .aclk(clk), .aresetn(aresetn), .a_vec(a_vec), .b_vec(b_vec),
         .mac_v(mac_v), .mac_first(mac_first), .mac_last(mac_last),
-        .pe_rd_row(rd_row), .row_acc(row_acc), .tile_ready(tile_ready));
+        .pe_rd_row(rd_row), .row_acc(row_acc), .tile_ready(tile_ready),
+        // v2.5 vector lanes not used in this test (MMUL path only)
+        .vmode(1'b0), .lane_v(1'b0), .lane_x('0), .lane_b('0), .lane_c('0),
+        .lane_res(), .lane_res_v());
 
     int errors = 0, checks = 0;
     logic signed [DW-1:0] A [0:NT-1][0:N-1][0:23];    // A[t][i][k]

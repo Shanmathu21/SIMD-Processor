@@ -25,8 +25,8 @@
 //  0x40    CYCLES        R       clock cycles of the last multiply
 //  0x44    INFO          R       {8'h4D, N, DEPTH[15:0]}
 //  0x48    LOAD_B_COUNT  R       rows received by the B loader since LOAD_B_ADDR was written
-//  0x4C    HWCFG         R       {CLK_MHZ[15:0], 8'd2 (version), 8'd4 (minor: v2.4)}
-//                                (minor 0 = v2 / v2.2, 4 = MOV + PROG_ENTRY present)
+//  0x4C    HWCFG         R       {CLK_MHZ[15:0], 8'd2 (version), 8'd5 (minor: v2.5)}
+//                                (minor 0 = v2 / v2.2, 4 = MOV + PROG_ENTRY, 5 = vector lanes)
 //  ---- v2.2: program mode (see mm_prog_ctrl.v for the instruction set)
 //  0x50    PROG_CTRL     W       bit0 RUN program from address 0, bit1 ABORT
 //  0x54    PROG_STATUS   R       bit0 RUNNING, bit1 DONE, bit2 FAULT, bit3 SAT
@@ -319,7 +319,7 @@ module mm_axil_regs #(
                     6'h10: s_axi_rdata <= r_cycles;
                     6'h11: s_axi_rdata <= {8'h4D, INFO_N, INFO_D};
                     6'h12: s_axi_rdata <= {16'd0, rows_b};
-                    6'h13: s_axi_rdata <= {CFG_MHZ, 8'd2, 8'd4};       // v2.4
+                    6'h13: s_axi_rdata <= {CFG_MHZ, 8'd2, 8'd5};       // v2.5
                     6'h15: s_axi_rdata <= {28'd0, prog_sat, prog_fault, prog_done, prog_running};
                     6'h16: s_axi_rdata <= {24'd0, prog_pc};
                     6'h17: s_axi_rdata <= {28'd0, exc_cause};

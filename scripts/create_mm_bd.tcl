@@ -7,7 +7,7 @@
 #               AXI Interconnect (GP0 control), 2 x AXI SmartConnect (HP0, HP2),
 #               3 x Block Memory Generator (Matrix A / B / C BRAM),
 #               Processor System Reset, Concat (interrupts)
-#  Our blocks : ctrl_regs, prog_ctrl (v2.2), vector_unit (v2.4), stream_loader_a, stream_loader_b, sequencer,
+#  Our blocks : ctrl_regs, prog_ctrl (v2.2), vector_unit (v2.4, lanes v2.5), stream_loader_a, stream_loader_b, sequencer,
 #               transpose_feed, pe_array_8x8, write_back, stream_unloader
 #               (module references - each is one box in the diagram)
 #
@@ -176,6 +176,11 @@ mm_net ctrl_regs/prog_entry prog_ctrl/prog_entry
 # BRAM ports through the sequencer (A, B port B) and write_back (C port A).
 foreach p {vu_start vu_src_mem vu_src_row vu_dst_mem vu_dst_row vu_rows} { mm_net prog_ctrl/$p vector_unit/$p }
 foreach p {vu_busy vu_done} { mm_net vector_unit/$p prog_ctrl/$p }
+# v2.5: vector instructions run on PE row 0 of the PE array (8 lanes)
+foreach p {vu_op vu_q15 vu_scalar vu_y_mem vu_y_row} { mm_net prog_ctrl/$p vector_unit/$p }
+mm_net vector_unit/vu_sat prog_ctrl/vu_sat
+foreach p {vmode lane_v lane_x lane_b lane_c} { mm_net vector_unit/$p pe_array_8x8/$p }
+mm_net pe_array_8x8/lane_res vector_unit/lane_res
 foreach p {vu_a_en vu_a_we vu_a_addr vu_a_wdata vu_b_en vu_b_we vu_b_addr vu_b_wdata} {
     mm_net vector_unit/$p sequencer/$p
 }

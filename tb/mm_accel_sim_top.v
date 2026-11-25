@@ -86,6 +86,15 @@ module mm_accel_sim_top #(
     wire [1:0]    vu_src_mem, vu_dst_mem;
     wire [AB-1:0] vu_src_row, vu_dst_row;
     wire [AB:0]   vu_rows;
+    // v2.5: vector instructions on PE row 0
+    wire [2:0]    vu_op;
+    wire          vu_q15, vu_sat, vmode, lane_v;
+    wire [15:0]   vu_scalar;
+    wire [1:0]    vu_y_mem;
+    wire [AB-1:0] vu_y_row;
+    wire [N*DW-1:0] lane_x, lane_b;
+    wire [N*AW-1:0] lane_c, lane_res;
+    wire          lane_res_v;
     wire          vu_a_en, vu_a_we, vu_b_en, vu_b_we, vu_c_en, vu_c_we;
     wire [AB-1:0] vu_a_addr, vu_b_addr, vu_c_addr;
     wire [RW-1:0] vu_a_wdata, vu_b_wdata, vu_c_wdata, c_rddata;
@@ -155,14 +164,20 @@ module mm_accel_sim_top #(
         .prog_irq(prog_irq),
         .vu_start(vu_start), .vu_src_mem(vu_src_mem), .vu_src_row(vu_src_row),
         .vu_dst_mem(vu_dst_mem), .vu_dst_row(vu_dst_row), .vu_rows(vu_rows),
+        .vu_op(vu_op), .vu_q15(vu_q15), .vu_scalar(vu_scalar),
+        .vu_y_mem(vu_y_mem), .vu_y_row(vu_y_row), .vu_sat(vu_sat),
         .vu_busy(vu_busy), .vu_done(vu_done)
     );
 
-    mm_vector_unit #(.N(N), .DW(DW), .DEPTH(DEPTH)) vector_unit (
+    mm_vector_unit #(.N(N), .DW(DW), .AW(AW), .DEPTH(DEPTH)) vector_unit (
         .aclk(aclk), .aresetn(aresetn),
         .vu_start(vu_start), .vu_src_mem(vu_src_mem), .vu_src_row(vu_src_row),
         .vu_dst_mem(vu_dst_mem), .vu_dst_row(vu_dst_row), .vu_rows(vu_rows),
+        .vu_op(vu_op), .vu_q15(vu_q15), .vu_scalar(vu_scalar),
+        .vu_y_mem(vu_y_mem), .vu_y_row(vu_y_row), .vu_sat(vu_sat),
         .vu_busy(vu_busy), .vu_done(vu_done),
+        .vmode(vmode), .lane_v(lane_v), .lane_x(lane_x), .lane_b(lane_b), .lane_c(lane_c),
+        .lane_res(lane_res),
         .vu_a_en(vu_a_en), .vu_a_we(vu_a_we), .vu_a_addr(vu_a_addr), .vu_a_wdata(vu_a_wdata),
         .a_rddata(feed_a),
         .vu_b_en(vu_b_en), .vu_b_we(vu_b_we), .vu_b_addr(vu_b_addr), .vu_b_wdata(vu_b_wdata),
@@ -216,7 +231,9 @@ module mm_accel_sim_top #(
     mm_pe_array #(.N(N), .DW(DW), .AW(AW)) pe_array_8x8 (
         .aclk(aclk), .aresetn(aresetn),
         .a_vec(a_vec), .b_vec(b_vec), .mac_v(mac_v), .mac_first(mac_first), .mac_last(mac_last),
-        .pe_rd_row(pe_rd_row), .row_acc(row_acc), .tile_ready(tile_ready)
+        .pe_rd_row(pe_rd_row), .row_acc(row_acc), .tile_ready(tile_ready),
+        .vmode(vmode), .lane_v(lane_v), .lane_x(lane_x), .lane_b(lane_b), .lane_c(lane_c),
+        .lane_res(lane_res), .lane_res_v(lane_res_v)
     );
 
     mm_writeback #(.N(N), .DW(DW), .AW(AW), .DEPTH(DEPTH)) write_back (

@@ -256,6 +256,9 @@ static int build_program(void)
     return n;
 }
 
+static double mse_v24[NB];                     /* filled in the timed loop, printed after */
+static char   same_v24[NB];
+
 static double block_v24(int b)
 {
     double err = 0.0;
@@ -320,16 +323,18 @@ int main(void)
     for (int s = 0; s < S; s++) printf(" %d", entry[s]);
     printf("\r\nblock   MSE (dB)   v2.4 == ARM\r\n");
     XTime_GetTime(&t0);
-    for (int b = 0; b < NB; b++) {
-        double mse = block_v24(b);
-        int same = w_matches(b);
-        if (!same) bad_v24++;
-        if (b < 3 || b % (NB / 10 ? NB / 10 : 1) == 0 || b == NB - 1 || !same)
-            printf("%5d   %8.1f   %s\r\n", b, db(mse), same ? "yes" : "NO");
+    for (int b = 0; b < NB; b++) {             /* no printf inside the timer: the UART is slow */
+        mse_v24[b]  = block_v24(b);
+        same_v24[b] = (char)w_matches(b);
     }
     XTime_GetTime(&t1);
     t_v24 = t1 - t0;
     simd_get_stats(&s1);
+    for (int b = 0; b < NB; b++) {
+        if (!same_v24[b]) bad_v24++;
+        if (b < 3 || b % (NB / 10 ? NB / 10 : 1) == 0 || b == NB - 1 || !same_v24[b])
+            printf("%5d   %8.1f   %s\r\n", b, db(mse_v24[b]), same_v24[b] ? "yes" : "NO");
+    }
     irq_v24 = (s1.irq_prog - s0.irq_prog) + (s1.irq_load_a - s0.irq_load_a) +
               (s1.irq_load_b - s0.irq_load_b) + (s1.irq_unload - s0.irq_unload);
 

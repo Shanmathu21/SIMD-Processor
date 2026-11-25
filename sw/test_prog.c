@@ -243,7 +243,7 @@ int main(void)
 
     /* ---------------------------------------------------------- TEST 4 */
     {
-        uint32_t p_ill[]  = { I_CFG(8, 8, 8), SIMD_ENC(OP_VADD, 0, 0, 0, 0), I_END() };
+        uint32_t p_ill[]  = { I_CFG(8, 8, 8), SIMD_ENC(OP_VPERM, 0, 0, 0, 0), I_END() };
         uint32_t p_trap[] = { I_CFG(8, 8, 8), 0u, I_END() };
         uint32_t p_size[] = { I_CFG(12, 8, 8), I_MMUL(F_Q15, 0, 0, 0), I_END() };
         uint32_t p_fit[]  = { I_CFG(64, 64, 64), I_MMUL(F_Q15, 8, 0, 0), I_END() };
@@ -255,7 +255,7 @@ int main(void)
         static uint32_t p_long[24];
         int n = 0;
 
-        expect_fault("TEST 4a illegal opcode (VADD) -> ILLEGAL @1", p_ill,  3, EXC_ILLEGAL, 1);
+        expect_fault("TEST 4a illegal opcode (VPERM)-> ILLEGAL @1", p_ill,  3, EXC_ILLEGAL, 1);
         expect_fault("TEST 4b zero word -> TRAP / ILLEGAL @1",      p_trap, 3, EXC_ILLEGAL, 1);
         expect_fault("TEST 4c M = 12 -> SIZE @1",                   p_size, 3, EXC_SIZE,    1);
         expect_fault("TEST 4d 64x64 C from row 8 -> SIZE @1",       p_fit,  3, EXC_SIZE,    1);
