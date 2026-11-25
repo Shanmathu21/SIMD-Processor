@@ -1,21 +1,21 @@
 `timescale 1ns/1ps
 // ============================================================================
-// mm_accel_sim_top - simulation copy of the PL part of the block design.
+// mm_accel_sim_top - simulation copy of the PL part of the v2 block design.
 //
-// It wires the same custom blocks exactly as scripts/create_mm_bd.tcl does,
-// with bram_tdp_model in place of the three Block Memory Generator IPs.
-// The AXI DMA and Zynq PS are replaced by the testbench BFMs:
-//   S_AXI   <- axil_master_bfm (PS M_AXI_GP0)
-//   S_AXIS  <- axis_master_bfm (DMA MM2S)
-//   M_AXIS  -> axis_slave_bfm  (DMA S2MM)
+// Same custom blocks and wiring as scripts/create_mm_bd.tcl, with
+// bram_tdp_model in place of the three Block Memory Generator IPs.
+// The DMAs and the Zynq PS are replaced by the testbench BFMs:
+//   S_AXI    <- axil_master_bfm (PS M_AXI_GP0)
+//   S_AXIS_A <- axis_master_bfm (DMA 0 MM2S, HP0)  -> stream_loader_a
+//   S_AXIS_B <- axis_master_bfm (DMA 1 MM2S, HP2)  -> stream_loader_b
+//   M_AXIS   -> axis_slave_bfm  (DMA 0 S2MM)       <- stream_unloader
 // Simulation only - the real design is the block design.
 // ============================================================================
 module mm_accel_sim_top #(
     parameter N     = 8,
     parameter DW    = 16,
     parameter AW    = 48,
-    parameter DEPTH = 512,
-    parameter SLOTS = 32
+    parameter DEPTH = 512
 )(
     input  wire              aclk,
     input  wire              aresetn,
@@ -39,13 +39,19 @@ module mm_accel_sim_top #(
     output wire [1:0]        s_axi_rresp,
     output wire              s_axi_rvalid,
     input  wire              s_axi_rready,
-    // stream in (DMA MM2S)
-    input  wire [N*DW-1:0]   s_axis_tdata,
-    input  wire [N*DW/8-1:0] s_axis_tkeep,
-    input  wire              s_axis_tlast,
-    input  wire              s_axis_tvalid,
-    output wire              s_axis_tready,
-    // stream out (DMA S2MM)
+    // stream in A (DMA 0 MM2S)
+    input  wire [N*DW-1:0]   sa_axis_tdata,
+    input  wire [N*DW/8-1:0] sa_axis_tkeep,
+    input  wire              sa_axis_tlast,
+    input  wire              sa_axis_tvalid,
+    output wire              sa_axis_tready,
+    // stream in B (DMA 1 MM2S)
+    input  wire [N*DW-1:0]   sb_axis_tdata,
+    input  wire [N*DW/8-1:0] sb_axis_tkeep,
+    input  wire              sb_axis_tlast,
+    input  wire              sb_axis_tvalid,
+    output wire              sb_axis_tready,
+    // stream out (DMA 0 S2MM)
     output wire [N*DW-1:0]   m_axis_tdata,
     output wire [N*DW/8-1:0] m_axis_tkeep,
     output wire              m_axis_tlast,
@@ -54,34 +60,31 @@ module mm_accel_sim_top #(
     output wire              irq
 );
     localparam LB = $clog2(N);
-    localparam SB = $clog2(SLOTS);
     localparam AB = $clog2(DEPTH);
     localparam RW = N*DW;
 
-    // ---------------- control nets (regs <-> blocks)
+    // ---------------- control nets
     wire          start, busy, done, sat, ta, qshift;
     wire [7:0]    dim_m, dim_n, dim_k;
     wire [AB-1:0] a_base, b_base, c_base;
-    wire          load_arm, load_dest;
-    wire [AB-1:0] load_addr;
-    wire [15:0]   rows_loaded;
+    wire          load_a_arm, load_b_arm;
+    wire [AB-1:0] load_a_addr, load_b_addr;
+    wire [15:0]   rows_a, rows_b;
     wire          unload_go, unload_busy;
     wire [AB-1:0] unload_addr;
     wire [15:0]   unload_rows;
 
     // ---------------- datapath nets
-    wire          lut_wr_v, lut_wr_ta;
-    wire [LB-1:0] lut_wr_row;
-    wire [SB-1:0] lut_wr_slot, lut_rd_slot;
-    wire [RW-1:0] lut_wr_a, lut_wr_b;
-    wire [N*N*DW-1:0] a_all, b_all;
-    wire          pe_fire, pe_shift, pe_mac_v, pe_mac_first, pe_busy;
+    wire          feed_v, feed_first, feed_last, feed_ta;
+    wire [LB-1:0] feed_pos;
+    wire [RW-1:0] feed_a, feed_b, a_vec, b_vec;
+    wire          mac_v, mac_first, mac_last, tile_ready;
     wire [LB-1:0] pe_rd_row;
     wire [N*AW-1:0] row_acc;
     wire          wb_v;
     wire [AB-1:0] wb_addr;
 
-    // ---------------- BRAM port nets: <bram>_<port>_<signal>
+    // ---------------- BRAM port nets: <bram><port>_<signal>
     wire          aA_clk, aA_en, aB_clk, aB_en, bA_clk, bA_en, bB_clk, bB_en;
     wire          cA_clk, cA_en, cB_clk, cB_en;
     wire [0:0]    aA_we, aB_we, bA_we, bB_we, cA_we, cB_we;
@@ -89,7 +92,7 @@ module mm_accel_sim_top #(
     wire [RW-1:0] aA_din, aB_din, bA_din, bB_din, cA_din, cB_din;
     wire [RW-1:0] aA_dout, aB_dout, bA_dout, bB_dout, cA_dout, cB_dout;
 
-    mm_axil_regs #(.N(N), .DEPTH(DEPTH)) mm_regs (
+    mm_axil_regs #(.N(N), .DEPTH(DEPTH), .CLK_MHZ(125)) ctrl_regs (
         .aclk(aclk), .aresetn(aresetn),
         .s_axi_awaddr(s_axi_awaddr), .s_axi_awprot(s_axi_awprot), .s_axi_awvalid(s_axi_awvalid),
         .s_axi_awready(s_axi_awready), .s_axi_wdata(s_axi_wdata), .s_axi_wstrb(s_axi_wstrb),
@@ -101,60 +104,66 @@ module mm_accel_sim_top #(
         .start(start), .dim_m(dim_m), .dim_n(dim_n), .dim_k(dim_k),
         .a_base(a_base), .b_base(b_base), .c_base(c_base), .ta(ta), .qshift(qshift),
         .busy(busy), .done(done), .sat(sat),
-        .load_arm(load_arm), .load_addr(load_addr), .load_dest(load_dest), .rows_loaded(rows_loaded),
+        .load_a_arm(load_a_arm), .load_a_addr(load_a_addr), .rows_a(rows_a),
+        .load_b_arm(load_b_arm), .load_b_addr(load_b_addr), .rows_b(rows_b),
         .unload_go(unload_go), .unload_addr(unload_addr), .unload_rows(unload_rows),
         .unload_busy(unload_busy), .irq(irq)
     );
 
-    mm_axis_loader #(.N(N), .DW(DW), .DEPTH(DEPTH)) mm_loader (
+    mm_axis_loader #(.N(N), .DW(DW), .DEPTH(DEPTH)) stream_loader_a (
         .aclk(aclk), .aresetn(aresetn),
-        .load_arm(load_arm), .load_addr(load_addr), .load_dest(load_dest), .rows_loaded(rows_loaded),
-        .s_axis_tdata(s_axis_tdata), .s_axis_tkeep(s_axis_tkeep), .s_axis_tlast(s_axis_tlast),
-        .s_axis_tvalid(s_axis_tvalid), .s_axis_tready(s_axis_tready),
-        .bram_a_clk(aA_clk), .bram_a_en(aA_en), .bram_a_we(aA_we), .bram_a_addr(aA_addr),
-        .bram_a_wrdata(aA_din), .bram_a_rddata(aA_dout),
-        .bram_b_clk(bA_clk), .bram_b_en(bA_en), .bram_b_we(bA_we), .bram_b_addr(bA_addr),
-        .bram_b_wrdata(bA_din), .bram_b_rddata(bA_dout)
+        .load_arm(load_a_arm), .load_addr(load_a_addr), .rows_loaded(rows_a),
+        .s_axis_tdata(sa_axis_tdata), .s_axis_tkeep(sa_axis_tkeep), .s_axis_tlast(sa_axis_tlast),
+        .s_axis_tvalid(sa_axis_tvalid), .s_axis_tready(sa_axis_tready),
+        .bram_clk(aA_clk), .bram_rst(), .bram_en(aA_en), .bram_we(aA_we), .bram_addr(aA_addr),
+        .bram_wrdata(aA_din), .bram_rddata(aA_dout)
     );
 
-    mm_tile_ctrl #(.N(N), .DW(DW), .DEPTH(DEPTH), .SLOTS(SLOTS)) mm_tile (
+    mm_axis_loader #(.N(N), .DW(DW), .DEPTH(DEPTH)) stream_loader_b (
+        .aclk(aclk), .aresetn(aresetn),
+        .load_arm(load_b_arm), .load_addr(load_b_addr), .rows_loaded(rows_b),
+        .s_axis_tdata(sb_axis_tdata), .s_axis_tkeep(sb_axis_tkeep), .s_axis_tlast(sb_axis_tlast),
+        .s_axis_tvalid(sb_axis_tvalid), .s_axis_tready(sb_axis_tready),
+        .bram_clk(bA_clk), .bram_rst(), .bram_en(bA_en), .bram_we(bA_we), .bram_addr(bA_addr),
+        .bram_wrdata(bA_din), .bram_rddata(bA_dout)
+    );
+
+    mm_tile_ctrl #(.N(N), .DW(DW), .DEPTH(DEPTH)) sequencer (
         .aclk(aclk), .aresetn(aresetn),
         .start(start), .dim_m(dim_m), .dim_n(dim_n), .dim_k(dim_k),
         .a_base(a_base), .b_base(b_base), .c_base(c_base), .ta(ta),
         .busy(busy), .done(done),
-        .bram_a_clk(aB_clk), .bram_a_en(aB_en), .bram_a_we(aB_we), .bram_a_addr(aB_addr),
+        .bram_a_clk(aB_clk), .bram_a_rst(), .bram_a_en(aB_en), .bram_a_we(aB_we), .bram_a_addr(aB_addr),
         .bram_a_wrdata(aB_din), .bram_a_rddata(aB_dout),
-        .bram_b_clk(bB_clk), .bram_b_en(bB_en), .bram_b_we(bB_we), .bram_b_addr(bB_addr),
+        .bram_b_clk(bB_clk), .bram_b_rst(), .bram_b_en(bB_en), .bram_b_we(bB_we), .bram_b_addr(bB_addr),
         .bram_b_wrdata(bB_din), .bram_b_rddata(bB_dout),
-        .lut_wr_v(lut_wr_v), .lut_wr_row(lut_wr_row), .lut_wr_slot(lut_wr_slot),
-        .lut_wr_ta(lut_wr_ta), .lut_wr_a(lut_wr_a), .lut_wr_b(lut_wr_b), .lut_rd_slot(lut_rd_slot),
-        .pe_fire(pe_fire), .pe_shift(pe_shift), .pe_mac_v(pe_mac_v), .pe_mac_first(pe_mac_first),
-        .pe_rd_row(pe_rd_row), .pe_busy(pe_busy),
+        .feed_v(feed_v), .feed_pos(feed_pos), .feed_first(feed_first), .feed_last(feed_last),
+        .feed_ta(feed_ta), .feed_a(feed_a), .feed_b(feed_b),
+        .tile_ready(tile_ready), .pe_rd_row(pe_rd_row),
         .wb_v(wb_v), .wb_addr(wb_addr)
     );
 
-    mm_lutram_buf #(.N(N), .DW(DW), .SLOTS(SLOTS)) mm_lutram (
-        .aclk(aclk),
-        .lut_wr_v(lut_wr_v), .lut_wr_row(lut_wr_row), .lut_wr_slot(lut_wr_slot),
-        .lut_wr_ta(lut_wr_ta), .lut_wr_a(lut_wr_a), .lut_wr_b(lut_wr_b),
-        .lut_rd_slot(lut_rd_slot), .a_all(a_all), .b_all(b_all)
+    mm_transpose_feed #(.N(N), .DW(DW)) transpose_feed (
+        .aclk(aclk), .aresetn(aresetn), .ta(feed_ta),
+        .in_v(feed_v), .in_pos(feed_pos), .in_first(feed_first), .in_last(feed_last),
+        .a_row(feed_a), .b_row(feed_b),
+        .a_vec(a_vec), .b_vec(b_vec), .mac_v(mac_v), .mac_first(mac_first), .mac_last(mac_last)
     );
 
-    mm_pe_array #(.N(N), .DW(DW), .AW(AW)) mm_pe_arr (
+    mm_pe_array #(.N(N), .DW(DW), .AW(AW)) pe_array_8x8 (
         .aclk(aclk), .aresetn(aresetn),
-        .a_all(a_all), .b_all(b_all),
-        .pe_fire(pe_fire), .pe_shift(pe_shift), .pe_mac_v(pe_mac_v), .pe_mac_first(pe_mac_first),
-        .pe_rd_row(pe_rd_row), .row_acc(row_acc), .pe_busy(pe_busy)
+        .a_vec(a_vec), .b_vec(b_vec), .mac_v(mac_v), .mac_first(mac_first), .mac_last(mac_last),
+        .pe_rd_row(pe_rd_row), .row_acc(row_acc), .tile_ready(tile_ready)
     );
 
-    mm_writeback #(.N(N), .DW(DW), .AW(AW), .DEPTH(DEPTH)) mm_wb (
+    mm_writeback #(.N(N), .DW(DW), .AW(AW), .DEPTH(DEPTH)) write_back (
         .aclk(aclk), .aresetn(aresetn),
         .start(start), .qshift(qshift), .wb_v(wb_v), .wb_addr(wb_addr), .row_acc(row_acc), .sat(sat),
-        .bram_c_clk(cA_clk), .bram_c_en(cA_en), .bram_c_we(cA_we), .bram_c_addr(cA_addr),
+        .bram_c_clk(cA_clk), .bram_c_rst(), .bram_c_en(cA_en), .bram_c_we(cA_we), .bram_c_addr(cA_addr),
         .bram_c_wrdata(cA_din), .bram_c_rddata(cA_dout)
     );
 
-    mm_axis_unloader #(.N(N), .DW(DW), .DEPTH(DEPTH)) mm_unloader (
+    mm_axis_unloader #(.N(N), .DW(DW), .DEPTH(DEPTH)) stream_unloader (
         .aclk(aclk), .aresetn(aresetn),
         .unload_go(unload_go), .unload_addr(unload_addr), .unload_rows(unload_rows),
         .unload_busy(unload_busy),

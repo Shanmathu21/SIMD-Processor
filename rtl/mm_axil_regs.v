@@ -17,13 +17,18 @@
 //  0x20    B_BASE        RW      first row of B in Matrix B BRAM
 //  0x24    C_BASE        RW      first row of C in Matrix C BRAM
 //  0x28    OPTIONS       RW      bit0 Q15 (round, >>15), bit1 TA (A stored as A^T)
-//  0x2C    LOAD_DEST     RW      bit0: 0 = next DMA stream goes to A, 1 = to B
-//  0x30    LOAD_ADDR     RW      first BRAM row for the next DMA stream (re-arms)
-//  0x34    LOAD_COUNT    R       rows received since LOAD_ADDR was written
+//  0x2C    LOAD_B_ADDR   RW      first Matrix B row for the next DMA 1 stream (re-arms B loader)
+//  0x30    LOAD_A_ADDR   RW      first Matrix A row for the next DMA 0 stream (re-arms A loader)
+//  0x34    LOAD_A_COUNT  R       rows received by the A loader since LOAD_A_ADDR was written
 //  0x38    UNLOAD_ADDR   RW      first Matrix C BRAM row to send to DDR
 //  0x3C    UNLOAD_ROWS   RW      write = number of rows -> starts the C stream
 //  0x40    CYCLES        R       clock cycles of the last multiply
 //  0x44    INFO          R       {8'h4D, N, DEPTH[15:0]}
+//  0x48    LOAD_B_COUNT  R       rows received by the B loader since LOAD_B_ADDR was written
+//  0x4C    HWCFG         R       {CLK_MHZ[15:0], 8'd2 (version), 8'd0}
+//
+// v2: one DMA + one loader per matrix (A on HP0, B on HP2), so A and B load
+// at the same time. LOAD_DEST is gone; each loader has its own address.
 //
 // START is refused (STATUS.ERR = 1, IRQ raised) if a dimension is 0, not a
 // multiple of N, above 255, or a matrix does not fit in its BRAM.
@@ -32,6 +37,7 @@
 module mm_axil_regs #(
     parameter N     = 8,
     parameter DEPTH = 512,
+    parameter CLK_MHZ = 125,
     parameter C_S_AXI_ADDR_WIDTH = 12
 )(
     (* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 aclk CLK" *)
@@ -73,11 +79,13 @@ module mm_axil_regs #(
     input  wire                           busy,
     input  wire                           done,
     input  wire                           sat,
-    // ---------------- to / from mm_axis_loader
-    output reg                            load_arm,
-    output wire [$clog2(DEPTH)-1:0]       load_addr,
-    output wire                           load_dest,
-    input  wire [15:0]                    rows_loaded,
+    // ---------------- to / from stream_loader_a and stream_loader_b
+    output reg                            load_a_arm,
+    output wire [$clog2(DEPTH)-1:0]       load_a_addr,
+    input  wire [15:0]                    rows_a,
+    output reg                            load_b_arm,
+    output wire [$clog2(DEPTH)-1:0]       load_b_addr,
+    input  wire [15:0]                    rows_b,
     // ---------------- to / from mm_axis_unloader
     output reg                            unload_go,
     output wire [$clog2(DEPTH)-1:0]       unload_addr,
@@ -92,11 +100,12 @@ module mm_axil_regs #(
     localparam AB = $clog2(DEPTH);
     localparam [7:0]  INFO_N = N;
     localparam [15:0] INFO_D = DEPTH;
+    localparam [15:0] CFG_MHZ = CLK_MHZ;
     wire rst = ~aresetn;
 
     // ---------------------------------------------------------- registers
     reg [31:0] r_m, r_n, r_k, r_abase, r_bbase, r_cbase, r_opt;
-    reg [31:0] r_ldest, r_laddr, r_uaddr, r_urows, r_cycles;
+    reg [31:0] r_lbaddr, r_laddr, r_uaddr, r_urows, r_cycles;
     reg        r_done, r_err, irq_en, irq_pend;
 
     assign dim_m       = r_m[7:0];
@@ -107,8 +116,8 @@ module mm_axil_regs #(
     assign c_base      = r_cbase[AB-1:0];
     assign qshift      = r_opt[0];
     assign ta          = r_opt[1];
-    assign load_dest   = r_ldest[0];
-    assign load_addr   = r_laddr[AB-1:0];
+    assign load_a_addr = r_laddr[AB-1:0];
+    assign load_b_addr = r_lbaddr[AB-1:0];
     assign unload_addr = r_uaddr[AB-1:0];
     assign unload_rows = r_urows[15:0];
     assign irq         = irq_en & irq_pend;
@@ -152,14 +161,14 @@ module mm_axil_regs #(
     always @(posedge aclk) begin
         if (rst) begin
             s_axi_awready <= 1'b0;  s_axi_wready <= 1'b0;  s_axi_bvalid <= 1'b0;
-            start <= 1'b0;  load_arm <= 1'b0;  unload_go <= 1'b0;
+            start <= 1'b0;  load_a_arm <= 1'b0;  load_b_arm <= 1'b0;  unload_go <= 1'b0;
             r_m <= 32'd8;  r_n <= 32'd8;  r_k <= 32'd8;
             r_abase <= 0;  r_bbase <= 0;  r_cbase <= 0;  r_opt <= 32'd1;
-            r_ldest <= 0;  r_laddr <= 0;  r_uaddr <= 0;  r_urows <= 0;
+            r_lbaddr <= 0;  r_laddr <= 0;  r_uaddr <= 0;  r_urows <= 0;
             r_cycles <= 0;  r_done <= 1'b0;  r_err <= 1'b0;
             irq_en <= 1'b0;  irq_pend <= 1'b0;  cfg_settle <= 2'd3;
         end else begin
-            start <= 1'b0;  load_arm <= 1'b0;  unload_go <= 1'b0;
+            start <= 1'b0;  load_a_arm <= 1'b0;  load_b_arm <= 1'b0;  unload_go <= 1'b0;
 
             // wait for the 2-stage config check to see the last write
             if (wr_hs)               cfg_settle <= 2'd3;
@@ -196,8 +205,8 @@ module mm_axil_regs #(
                     6'h08: r_bbase <= s_axi_wdata;
                     6'h09: r_cbase <= s_axi_wdata;
                     6'h0A: r_opt   <= s_axi_wdata;
-                    6'h0B: r_ldest <= s_axi_wdata;
-                    6'h0C: begin r_laddr <= s_axi_wdata;  load_arm <= 1'b1; end
+                    6'h0B: begin r_lbaddr <= s_axi_wdata;  load_b_arm <= 1'b1; end
+                    6'h0C: begin r_laddr  <= s_axi_wdata;  load_a_arm <= 1'b1; end
                     6'h0E: r_uaddr <= s_axi_wdata;
                     6'h0F: begin
                         r_urows <= s_axi_wdata;
@@ -239,13 +248,15 @@ module mm_axil_regs #(
                     6'h08: s_axi_rdata <= r_bbase;
                     6'h09: s_axi_rdata <= r_cbase;
                     6'h0A: s_axi_rdata <= r_opt;
-                    6'h0B: s_axi_rdata <= r_ldest;
+                    6'h0B: s_axi_rdata <= r_lbaddr;
                     6'h0C: s_axi_rdata <= r_laddr;
-                    6'h0D: s_axi_rdata <= {16'd0, rows_loaded};
+                    6'h0D: s_axi_rdata <= {16'd0, rows_a};
                     6'h0E: s_axi_rdata <= r_uaddr;
                     6'h0F: s_axi_rdata <= r_urows;
                     6'h10: s_axi_rdata <= r_cycles;
                     6'h11: s_axi_rdata <= {8'h4D, INFO_N, INFO_D};
+                    6'h12: s_axi_rdata <= {16'd0, rows_b};
+                    6'h13: s_axi_rdata <= {CFG_MHZ, 8'd2, 8'd0};
                     default: s_axi_rdata <= 32'd0;
                 endcase
             end else begin
