@@ -1,6 +1,7 @@
 /* ==========================================================================
  * lms_prog.c - Block-LMS on the accelerator: v2 flow vs v2.4 program flow
  *              vs v2.7 stream (all blocks from one RUN)
+ *              vs v2.8 stream (Xaug built on chip with VSHIFT)
  *
  * Needs the v2.4 bitstream; flow (c) needs v2.7 (skipped otherwise). Vitis: put THIS file, lms_data.h (from
  * gen_lms_data.py), ../simd_drv.c, ../simd_drv.h, ../simd_isa.h and
@@ -23,6 +24,9 @@
  *                   it no longer needs that half. Meanwhile the ARM builds
  *                   and loads the next Xaug into the other half. Per block
  *                   the ARM only loads Xaug; w is read once at the end.
+ * (d) v2.8 stream : as (c), but the ARM sends only the new samples (d and
+ *                   the x window, 2*LS + P values instead of (P+8)*LS) and
+ *                   the program builds Xaug in Matrix A with VSHIFT.
  *
  * Program for one sub-block s (entry address ENTRY(s)):
  *     CFG  LS, 8, KX
@@ -109,7 +113,7 @@ static int16_t ref_w[P], ref_r[LS], ref_g[P];
 static int16_t ref_hist[NB][P];        /* w after every block */
 static double  ref_mse[NB];
 
-static uint32_t prog[PROG_WORDS > STREAM_WORDS ? PROG_WORDS : STREAM_WORDS];
+static uint32_t prog[64];                  /* the whole instruction memory: fits (b), (c), (d) */
 static int      entry[S];
 static uint32_t prog_cycles;
 
@@ -358,6 +362,106 @@ static XTime run_stream(uint32_t *cycles)
     return t1 - t0;
 }
 
+/* ============================================================ (d) v2.8 stream: Xaug built on chip (VSHIFT) */
+/* Per sub-block the ARM sends only the new samples, one staging buffer of
+ * 2*LS + P values: [ d(n0 .. n0+LS-1) | x(n0-P .. n0+LS-1) ]  (17 rows for
+ * P = 8, LS = 64) into Matrix B rows ST_BASE (ping) / ST_BASE + 256 (pong).
+ * The program builds Xaug in Matrix A with VSHIFT:
+ *     A[XA + P*LS/8 ..]  (d row of Xaug)   = staging values 0 .. LS-1
+ *     A[XA + k*LS/8 ..]  (tap k, x(n0-k+j)) = staging values LS + P - k + j
+ * The zero rows of Xaug are written once before the stream starts.        */
+#define ST_VALUES   (2 * LS + P)
+#define ST_ROWS     ROWS(ST_VALUES)
+#define ST_BASE     (((U_BASE + K3) + 7) / 8 * 8)          /* first free slot in B */
+#define ST_PONG     256
+#define V28_WORDS   (1 + S * (P + 10) + 6)
+static int16_t stage_buf[ST_VALUES] __attribute__((aligned(64)));
+
+static const char *v28_problem(void)
+{
+    if (simd_hw_minor() < 8)                      return "needs the v2.8 bitstream (VSHIFT)";
+    if (LS % 64)                                  return "LMS_SUB must be a multiple of 64 (VSHIFT block of LS values)";
+    if (LS + P > 255)                             return "LMS_SUB + taps > 255 (VSHIFT shift range)";
+    if (ST_BASE + ST_ROWS > ST_PONG)              return "staging buffer does not fit below row 256 of Matrix B";
+    if (NB > 255)                                 return "more than 255 blocks (LOOP count)";
+    if (V28_WORDS > 64)                           return "program longer than 64 words";
+    return 0;
+}
+
+static void build_stage(int b, int s)
+{
+    int n0 = P - 1 + b * L + s * LS;
+    memcpy(&stage_buf[0], &lms_d[n0], LS * sizeof(int16_t));
+    for (int i = 0; i < P + LS; i++) {                     /* x(n0-P) is never used: may be x(-1) */
+        int idx = n0 - P + i;
+        stage_buf[LS + i] = idx < 0 ? 0 : lms_x[idx];
+    }
+}
+
+/* LOOP NB { per sub-block s: WAIT staging; CFG; VSHIFT d; VSHIFT x P times; SIGNAL;
+ *           r; MOV; g; MOV } + update, END.  Chunk k = b*S + s uses B half k & 1. */
+static int build_v28_program(void)
+{
+    int n = 0, end;
+    uint32_t pp = (S & 1) ? F_PP : 0;
+    prog[n++] = 0;                                        /* LOOP, patched below */
+    for (int s = 0; s < S; s++) {
+        int st = ST_BASE + (s & 1) * ST_PONG;
+        prog[n++] = I_WAIT(EV_LOAD_B, WAIT_TMO);
+        prog[n++] = I_CFG(8, LS / 8, 8);                  /* VSHIFT block: LS values = LS/8 rows */
+        prog[n++] = I_VSHIFT(MEM_A, XA_BASE + P * LS / 8, MEM_B, st, 0) | (pp << 24);
+        for (int k = 0; k < P; k++)
+            prog[n++] = I_VSHIFT(MEM_A, XA_BASE + k * LS / 8, MEM_B, st, LS + P - k) | (pp << 24);
+        prog[n++] = I_SIGNAL(0);                          /* staging half is free again */
+        prog[n++] = I_CFG(LS, 8, KX);
+        prog[n++] = I_MMUL(F_Q15 | F_TA, C1_BASE, XA_BASE, W1_BASE);
+        prog[n++] = I_MOV(MEM_B, R_BASE, MEM_C, C1_BASE, LS);
+        prog[n++] = I_CFG(P, 8, LS);
+        prog[n++] = I_MMUL(F_Q15, C2_BASE, XA_BASE, R_BASE);
+        prog[n++] = I_MOV(MEM_B, U_BASE + (2 + s) * P, MEM_C, C2_BASE, P);
+    }
+    prog[n++] = I_CFG(P, 8, K3);
+    prog[n++] = I_MMUL(F_Q15, C3_BASE, A3_BASE, U_BASE);
+    prog[n++] = I_MOV(MEM_B, W1_BASE,    MEM_C, C3_BASE, P);
+    prog[n++] = I_MOV(MEM_B, U_BASE,     MEM_C, C3_BASE, P);
+    prog[n++] = I_MOV(MEM_B, U_BASE + P, MEM_C, C3_BASE, P);
+    end = n - 1;
+    prog[0] = I_LOOP(NB, end, PP_B);
+    prog[n++] = I_END();
+    return n;
+}
+
+/* returns the time for all NB blocks; w_buf = final w */
+static XTime run_v28(uint32_t *cycles, int *words)
+{
+    XTime t0, t1;
+    simd_prog_result_t r;
+    int total = NB * S;
+
+    *words = build_v28_program();
+    CHK(simd_prog_load(prog, *words), "v2.8 program load");
+    hw_reset_state();                                     /* A3, K1, w = 0 */
+    memset(xaug_buf, 0, sizeof(xaug_buf));                /* zero rows of Xaug, once */
+    CHK(simd_load(SIMD_MAT_A, xaug_buf, ROWS(KX * LS), XA_BASE), "Xaug zero rows");
+    simd_event_clear(0xFF);                               /* forget the set-up loads */
+
+    XTime_GetTime(&t0);
+    build_stage(0, 0);
+    CHK(simd_load(SIMD_MAT_B, stage_buf, ST_ROWS, ST_BASE), "stage 0");
+    CHK(simd_prog_start(), "v2.8 RUN");
+    for (int k = 1; k < total; k++) {
+        if (k >= 2) CHK(simd_wait_signal((uint32_t)(k - 1), TMO), "wait SIGNAL");  /* half k&1 free */
+        build_stage(k / S, k % S);
+        CHK(simd_load(SIMD_MAT_B, stage_buf, ST_ROWS, ST_BASE + (k & 1) * ST_PONG), "stage k");
+    }
+    CHK(simd_wait(SIMD_EV_PROG, TMO), "v2.8 END");
+    XTime_GetTime(&t1);
+    simd_prog_result(&r);
+    *cycles = r.cycles;
+    CHK(simd_unload(w_buf, P, C3_BASE), "final w -> DDR");
+    return t1 - t0;
+}
+
 /* ============================================================ main */
 int main(void)
 {
@@ -366,7 +470,7 @@ int main(void)
     simd_stats_t s0, s1;
     uint32_t irq_v2, irq_v24;
 
-    printf("\r\n===== Block-LMS: v2 flow vs v2.4 program flow (MOV) vs v2.7 stream =====\r\n");
+    printf("\r\n===== Block-LMS: v2 flow vs v2.4 program (MOV) vs v2.7 stream vs v2.8 stream (VSHIFT) =====\r\n");
     printf("taps P=%d, block L=%d (%d sub-block(s) of %d), %d blocks, mu=%.6f\r\n",
            P, L, S, LS, NB, MUQ / 32768.0);
     err = simd_init();
@@ -467,6 +571,38 @@ int main(void)
             printf("v2.7 stream    %8.2f us   %6d        %6.1f   (%lu PL cycles per block)\r\n",
                    us(t_s) / NB, S, (double)irq_s / NB, (unsigned long)(cyc / NB));
             printf("speed-up v2.7 vs v2 flow: %.2fx, vs ARM only: %.2fx\r\n",
+                   t_s ? (double)t_v2 / t_s : 0.0, t_s ? (double)t_arm / t_s : 0.0);
+        }
+    }
+
+    /* ---------------- (d) v2.8 stream, Xaug built on chip */
+    {
+        const char *why = v28_problem();
+        if (why) {
+            printf("\r\nv2.8 stream skipped: %s\r\n", why);
+        } else {
+            uint32_t cyc, irq_s;
+            int w_ok = 1, py_ok = 1, words8;
+            XTime t_s;
+            simd_get_stats(&s0);
+            t_s = run_v28(&cyc, &words8);
+            simd_get_stats(&s1);
+            irq_s = (s1.irq_prog - s0.irq_prog) + (s1.irq_sig - s0.irq_sig) +
+                    (s1.irq_load_a - s0.irq_load_a) + (s1.irq_load_b - s0.irq_load_b) +
+                    (s1.irq_unload - s0.irq_unload);
+            for (int k = 0; k < P; k++) {
+                if (w_buf[k * 8] != ref_hist[NB - 1][k]) w_ok = 0;
+                if (w_buf[k * 8] != lms_w_expect[k])     py_ok = 0;
+            }
+            printf("\r\nv2.8 stream: %d blocks from ONE RUN, %d-word program, %lu SIGNALs\r\n",
+                   NB, words8, (unsigned long)simd_sig_count());
+            printf("  per sub-block the ARM sends %d values (%d bytes) instead of %d (%d bytes)\r\n",
+                   ST_VALUES, 2 * ST_VALUES, KX * LS, 2 * KX * LS);
+            printf("v2.8 stream vs ARM   : %s (final w after %d blocks)\r\n", w_ok ? "PASS" : "FAIL", NB);
+            printf("v2.8 stream vs Python: %s\r\n", py_ok ? "PASS (bit-exact)" : "FAIL");
+            printf("v2.8 stream    %8.2f us   %6d        %6.1f   (%lu PL cycles per block)\r\n",
+                   us(t_s) / NB, S, (double)irq_s / NB, (unsigned long)(cyc / NB));
+            printf("speed-up v2.8 vs v2 flow: %.2fx, vs ARM only: %.2fx\r\n",
                    t_s ? (double)t_v2 / t_s : 0.0, t_s ? (double)t_arm / t_s : 0.0);
         }
     }

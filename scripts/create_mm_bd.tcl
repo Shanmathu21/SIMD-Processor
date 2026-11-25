@@ -183,7 +183,7 @@ mm_net stream_loader_b/load_done prog_ctrl/load_b_done
 foreach p {vu_start vu_src_mem vu_src_row vu_dst_mem vu_dst_row vu_rows} { mm_net prog_ctrl/$p vector_unit/$p }
 foreach p {vu_busy vu_done} { mm_net vector_unit/$p prog_ctrl/$p }
 # v2.5: vector instructions run on PE row 0 of the PE array (8 lanes)
-foreach p {vu_op vu_q15 vu_scalar vu_y_mem vu_y_row} { mm_net prog_ctrl/$p vector_unit/$p }
+foreach p {vu_op vu_q15 vu_scalar vu_y_mem vu_y_row vu_shift} { mm_net prog_ctrl/$p vector_unit/$p }
 mm_net vector_unit/vu_sat prog_ctrl/vu_sat
 foreach p {vmode lane_v lane_x lane_b lane_c} { mm_net vector_unit/$p pe_array_8x8/$p }
 mm_net pe_array_8x8/lane_res vector_unit/lane_res

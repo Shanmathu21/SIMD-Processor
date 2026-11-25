@@ -95,6 +95,7 @@ module mm_accel_sim_top #(
     wire [15:0]   vu_scalar;
     wire [1:0]    vu_y_mem;
     wire [AB-1:0] vu_y_row;
+    wire [2:0]    vu_shift;      // v2.8 VSHIFT
     wire [N*DW-1:0] lane_x, lane_b;
     wire [N*AW-1:0] lane_c, lane_res;
     wire          lane_res_v;
@@ -177,7 +178,7 @@ module mm_accel_sim_top #(
         .vu_start(vu_start), .vu_src_mem(vu_src_mem), .vu_src_row(vu_src_row),
         .vu_dst_mem(vu_dst_mem), .vu_dst_row(vu_dst_row), .vu_rows(vu_rows),
         .vu_op(vu_op), .vu_q15(vu_q15), .vu_scalar(vu_scalar),
-        .vu_y_mem(vu_y_mem), .vu_y_row(vu_y_row), .vu_sat(vu_sat),
+        .vu_y_mem(vu_y_mem), .vu_y_row(vu_y_row), .vu_shift(vu_shift), .vu_sat(vu_sat),
         .vu_busy(vu_busy), .vu_done(vu_done),
         .ev_inc(ev_inc), .ev_clr(ev_clr), .load_a_done(load_a_done), .load_b_done(load_b_done),
         .sig_clr(sig_clr), .ev_count(ev_count), .sig_flags(sig_flags), .sig_count(sig_count),
@@ -189,7 +190,7 @@ module mm_accel_sim_top #(
         .vu_start(vu_start), .vu_src_mem(vu_src_mem), .vu_src_row(vu_src_row),
         .vu_dst_mem(vu_dst_mem), .vu_dst_row(vu_dst_row), .vu_rows(vu_rows),
         .vu_op(vu_op), .vu_q15(vu_q15), .vu_scalar(vu_scalar),
-        .vu_y_mem(vu_y_mem), .vu_y_row(vu_y_row), .vu_sat(vu_sat),
+        .vu_y_mem(vu_y_mem), .vu_y_row(vu_y_row), .vu_shift(vu_shift), .vu_sat(vu_sat),
         .vu_busy(vu_busy), .vu_done(vu_done),
         .vmode(vmode), .lane_v(lane_v), .lane_x(lane_x), .lane_b(lane_b), .lane_c(lane_c),
         .lane_res(lane_res),

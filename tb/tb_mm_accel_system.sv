@@ -240,7 +240,7 @@ module tb_mm_accel_system;
         else $display("  PASS  INFO register 0x%h", v);
         bfm.read(HWCFG, v);
         checks++;
-        if (v !== 32'h007D_0207) begin errors++; $display("  FAIL  HWCFG = 0x%h", v); end
+        if (v !== 32'h007D_0208) begin errors++; $display("  FAIL  HWCFG = 0x%h", v); end
         else $display("  PASS  HWCFG register 0x%h (125 MHz, version 2.7)", v);
 
         //        name                                M   N   K  TA Q15  A    B    C   amp

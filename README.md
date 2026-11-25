@@ -16,8 +16,7 @@ but rebuilt for speed and simplicity.
 
 v1 (Cannon dataflow, one DMA, 100 MHz), tested on the board, is kept as the Git tag [`v1`](../../tree/v1).
 
-> **Status (branch `v2.5-pe-row`):** **v2.5** (vector instructions on PE row 0, no extra DSPs) on top of **v2.4** (`MOV`, `PROG_ENTRY`), **v2.2** (program mode), **v2.1** (interrupt driver) and **v2** pass all simulation testbenches, meet timing at 125 MHz and pass every board test (see Board results). That hardware is in [`hw/mm_system_v25.xsa`](hw/mm_system_v25.xsa); the v2.2 hardware stays in [`hw/mm_system.xsa`](hw/mm_system.xsa).
-> **v2.7** (`LOOP`, `WAIT`, `SIGNAL`, ping/pong `PP` flag, DMA-load events) is now added on top of v2.5: written, **not yet simulated, built or tested on the board**, so the XSA above is still v2.5. Check it with `scripts/run_all_tests.tcl` (`tb_mm_prog_system` tests 13–18), then `sw/test_prog.c` (TEST 11–16), `sw/test_vec.c` and `sw/lms/lms_prog.c` (flow c).
+> **Status (branch `v2.5-pe-row`):** **v2.8** = **v2.5** (vector instructions on PE row 0, no extra DSPs) + **v2.7** (`LOOP`, `WAIT`, `SIGNAL`, ping/pong `PP`, DMA-load events) + **`VSHIFT`** (shifted copies on chip), on top of v2.4 (`MOV`), v2.2 (program mode), v2.1 (interrupt driver) and v2. All 8 simulation testbenches pass, timing is met at 125 MHz (WNS +0.133 ns) and every board test passes (see Board results). **Block-LMS now runs 1.9x faster than the ARM alone (5.59 vs 10.59 us per block), bit-exact.** Hardware: [`hw/mm_system_v28.xsa`](hw/mm_system_v28.xsa) (current), [`hw/mm_system_v25.xsa`](hw/mm_system_v25.xsa) (v2.5), [`hw/mm_system.xsa`](hw/mm_system.xsa) (v2.2).
 >
 > **Note:** this branch started from `dev` at 8d15d8b (v2.4) to try the PE-row-0 vector lanes; v2.7 was then brought over from `dev` (419b009). `dev` also has a different v2.5 (a separate 8-DSP vector unit), which is not in this branch.
 
@@ -120,7 +119,7 @@ All programs drive the two DMAs through their registers (small helpers in
 Use one `.c` file with a `main()` per Vitis application. Build with **-O2** for
 fair ARM timings (the Debug default -O0 makes the ARM about 7× slower).
 
-## Program mode (v2.2, v2.4, v2.5, v2.7)
+## Program mode (v2.2, v2.4, v2.5, v2.7, v2.8)
 
 The ARM writes a program into the instruction memory and starts it once;
 `prog_ctrl` fetches, decodes and runs it and raises **one** interrupt at
@@ -148,7 +147,8 @@ The ARM writes a program into the instruction memory and starts it once;
 | 12 | `LOOP count, end` | **v2.7** | repeat the following instructions up to address `end`, `count` times (1–255); 4 levels; FLAGS bits 2:0 = ping/pong memories (A, B, C) |
 | 13 | `WAIT ev, timeout` | **v2.7** | wait until event `ev` (0–7) has a count, take one; timeout in units of 1024 clocks, 0 = forever |
 | 14 | `SIGNAL n` | **v2.7** | set SIG_FLAGS bit `n`, count SIG_COUNT, interrupt the ARM, keep running |
-| 9, 11, 15 | `VPERM MTRANS` | planned | illegal-instruction fault for now |
+| 9 | `VSHIFT d, s, k` | **v2.8** | d = s shifted by k values (0..255) on the M x N block set by `CFG`: row i of d = values 8i+k .. 8i+k+7 of s read as one long vector; s and d in different memories (as `MOV`); FLAGS bit3 PP; 1 row per clock |
+| 11, 15 | `MTRANS` | planned | illegal-instruction fault for now |
 
 | Register | Offset | Meaning |
 |---|---|---|
@@ -254,6 +254,34 @@ array works exactly as before.
   `MMUL` and `MOV`, e.g. `LOOP n (ping/pong A, C) { WAIT; VADD PP C[0] = A[0] + B[0]; SIGNAL }`
   (`tb_mm_prog_system` test 18, `sw/test_prog.c` TEST 16).
 
+## Shifted copies on chip: `VSHIFT` (v2.8)
+
+FIR and LMS filters need the input x as P shifted copies (one per tap): the
+data matrix X with X[k][j] = x(n0 - k + j). Before v2.8 the ARM built it in
+DDR (P + 8 copies of 64 values = 2 KB per block) and sent it by DMA. That cost
+**12.4 us + 9.3 us per block**, while the hardware needed 3.7 us.
+
+`VSHIFT d, s, k` builds one copy in the PL from the raw samples:
+
+```
+ source rows   [x0 x1 x2 x3 x4 x5 x6 x7][x8 x9 ...]
+ VSHIFT k = 3  [x3 x4 x5 x6 x7 x8 x9 x10][x11 ...]    row i = values 8i+3 .. 8i+10
+```
+
+- **Hardware:** the `MOV` engine in `vector_unit` with a lane shift. It keeps
+  the previous source row in a register and writes lanes k..7 of that row and
+  lanes 0..k-1 of the next one, so it is still **one row per clock** (n rows
+  read n+1 rows). Shifts of 8 or more add k/8 to the source row in
+  `prog_ctrl`. No DSPs; the extra logic is an 8-to-1 lane mux on 128 bits.
+- **Checks:** source and destination in different memories, not the scalar
+  memory, no flags except PP, the block (plus one row) must fit.
+- **LMS (flow d in `sw/lms/lms_prog.c`):** per block the ARM sends only
+  `[d (64) | x(n0-8 .. n0+63) (72)]` = 136 values (272 bytes instead of
+  2,048) into Matrix B rows 104 / 360 (ping / pong). The program
+  (25 words, one `LOOP` over all blocks) does `WAIT`, 9 `VSHIFT`s (d and the
+  8 taps into Matrix A), `SIGNAL` (the ARM may refill that half), then the
+  same `MMUL` / `MOV` steps as before. The zero rows of Xaug are written once.
+
 ## Build and run
 Vivado / Vitis 2020.1, board files in `boards/` (original Zybo by default; for a
 Zybo Z7-10 run `set mm_board zybo-z7-10` first), jumper JP5 on JTAG. Clone to a
@@ -279,9 +307,9 @@ platform does not fit), an empty application, and add one test program and
 | `tb_mm_writeback`: rounding, saturation, 3-stage latency | 44 | PASS |
 | `tb_mm_axis_loader`: two loaders in parallel, random gaps | 149 | PASS |
 | `tb_mm_axis_unloader`: back-pressure | 237 | PASS |
-| `tb_mm_axil_regs`: load registers, HWCFG, program-mode registers, refused sizes (v2.4 adds PROG_ENTRY, v2.7 adds EVENT, SIG_FLAGS, SIG_COUNT, PROG_STATUS bits 7:4; HWCFG 0x007D0207) | 63 (v2.2) | PASS up to v2.5; v2.7 checks not yet run |
+| `tb_mm_axil_regs`: load registers, HWCFG, program-mode registers, refused sizes (v2.4 adds PROG_ENTRY, v2.7 adds EVENT, SIG_FLAGS, SIG_COUNT, PROG_STATUS bits 7:4; HWCFG 0x007D0208 in v2.8) | 76 | PASS |
 | `tb_mm_accel_system`: 8³ to 64³, non-square, TA, pong half, saturation, **ping/pong overlap** | 9,199 | PASS |
-| `tb_mm_prog_system`: programs, 3 MMULs / one IRQ, all exceptions, ABORT, register mode after programs (v2.2); `MOV` chain, six directions, 512-row `MOV`, `MOV` exceptions, PROG_ENTRY (v2.4); `VADD`/`VSUB`/`VMUL`/`VAXPY` bit-exact, shared-port and in-place, 7 vector exceptions, `MMUL` → vector → `MMUL` in one program (v2.5, tests 11–12); loops, nested loops, 4-chunk ping/pong stream with `WAIT` on DMA events, `WAIT` on ARM events, loop / timeout / abort-in-`WAIT` exceptions, `VADD` with `PP` in a stream (v2.7, tests 13–18) | 12,276 (up to v2.5) | PASS up to v2.5; v2.7 tests not yet run |
+| `tb_mm_prog_system`: programs, 3 MMULs / one IRQ, all exceptions, ABORT, register mode after programs (v2.2); `MOV` chain, six directions, 512-row `MOV`, `MOV` exceptions, PROG_ENTRY (v2.4); `VADD`/`VSUB`/`VMUL`/`VAXPY` bit-exact, shared-port and in-place, 7 vector exceptions, `MMUL` -> vector -> `MMUL` in one program (v2.5, tests 11-12); loops, nested loops, 4-chunk ping/pong stream with `WAIT` on DMA events, `WAIT` on ARM events, loop / timeout / abort-in-`WAIT` exceptions, `VADD` with `PP` in a stream (v2.7, tests 13-18); `VSHIFT` k = 0..37, 64 rows, `PP`, 5 exceptions (v2.8, test 19) | 14,314 | PASS |
 
 Cycle counts from the system test:
 
@@ -387,23 +415,58 @@ added in v2.7 as `lms_prog.c` flow c, to be measured).
 The first `lms_prog` run showed 282 µs/block because the timed loop printed to
 the UART (115200 baud); the printing now happens after the timer.
 
+### v2.7 and v2.8 on the board (v2.8 bitstream, -O2)
+
+All 7 programs pass, every result bit-exact against the ARM. Matrix and vector
+speeds are the same as v2.5 (one extra clock per instruction from the loop
+logic).
+
+| Program | Result | Key numbers |
+|---|---|---|
+| `sw/test_8x8.c` | 4/4 PASS | 35 cycles |
+| `sw/main.c` | PASS | 64³: 59.40 µs total, 4,123 cycles compute; ARM 2,064 µs (34.8×); ping/pong 11.77 µs/job |
+| `sw/test_prog.c` | **31/31 PASS** | v2.2-v2.4 tests as before; v2.7: `LOOP`, nested loops, 8-chunk stream with `WAIT`/`PP`/`SIGNAL` (39.2 µs, one RUN), `WAIT` on ARM events, 5 loop/wait exceptions, `VADD` stream; v2.8: 16 `VSHIFT`s k = 0..15 (323 cycles), 64-row `VSHIFT` (81 cycles) |
+| `sw/test_vec.c` | 8/8 PASS | 512 values 85 cycles, 4096 values 533 cycles |
+| `sw/lms/lms_test.c` | bit-exact | v2 flow 51.52 µs/block |
+| `sw/lms/lms_prog.c` | all four flows bit-exact vs ARM and Python | see below |
+
+**Block-LMS per block (P = 8 taps, 64 samples, 100 blocks)**
+
+| Flow | Time per block | vs ARM only | DMA per block | Interrupts per block | Who builds Xaug |
+|---|---|---|---|---|---|
+| ARM only | 10.59 µs | 1.00× | – | – | – |
+| (a) v2: ARM starts every step | 59.33 µs | 0.18× | 9 | 12 | ARM |
+| (b) v2.4: one program per block (`MOV`) | 40.36 µs | 0.26× | 3 | 4 | ARM |
+| (c) v2.7: all blocks from one RUN (`LOOP`/`WAIT`/`SIGNAL`/`PP`) | 23.27 µs | 0.45× | 1 (2 KB) | 2.1 | ARM |
+| **(d) v2.8: (c) + Xaug built on chip (`VSHIFT`)** | **5.59 µs** | **1.90×** | **1 (272 B)** | 2.1 | **PL** |
+
+From (b) to (d) the ARM stops building the 2 KB data matrix and only copies
+136 new samples; the DMA moves 7.5× less data, and both overlap with the
+hardware (ping/pong). The PL now runs 689 cycles per block (5.5 µs), so the
+**hardware is the limit again**, not the ARM or the DMA.
+
 ## Implementation (Vivado 2020.1, xc7z010clg400-1)
 
-| | v1 | **v2** | **v2.2** (+ program mode) | **v2.5** (+ `MOV`, vector lanes) |
-|---|---|---|---|---|
-| Clock | 100 MHz | **125 MHz** | **125 MHz** | **125 MHz** |
-| Worst setup slack (WNS) | +0.192 ns | **+0.371 ns** | **+0.358 ns** | +0.185 ns (worst path inside AXI DMA) |
-| Worst hold slack (WHS) | +0.017 ns | +0.010 ns | +0.017 ns | +0.011 ns |
-| Slice LUTs | 11,240 (64%) | **10,442 (59%)** | 10,887 (62%) | 13,003 (74%) |
-| LUT as memory | 2,377 | **1,174** | 1,261 (incl. 64-word instruction memory) | – |
-| Registers | 11,558 (33%) | 17,677 (50%) | 17,867 (51%) | 20,421 (58%) |
-| BRAM tiles | 17 | 19.5 | 19.5 | 19.5 |
-| DSP48 | 64 (80%) | 64 (80%) | 64 (80%) | **64 (80%)**, no extra DSPs |
+| | v1 | **v2** | **v2.2** (+ program mode) | **v2.5** (+ `MOV`, vector lanes) | **v2.8** (+ loops, `VSHIFT`) |
+|---|---|---|---|---|---|
+| Clock | 100 MHz | **125 MHz** | **125 MHz** | **125 MHz** | **125 MHz** |
+| Worst setup slack (WNS) | +0.192 ns | **+0.371 ns** | **+0.358 ns** | +0.185 ns (worst path inside AXI DMA) | +0.133 ns (worst path inside AXI DMA) |
+| Worst hold slack (WHS) | +0.017 ns | +0.010 ns | +0.017 ns | +0.011 ns | +0.019 ns |
+| Slice LUTs | 11,240 (64%) | **10,442 (59%)** | 10,887 (62%) | 13,003 (74%) | 13,611 (77%) |
+| LUT as memory | 2,377 | **1,174** | 1,261 (incl. 64-word instruction memory) | – | – |
+| Registers | 11,558 (33%) | 17,677 (50%) | 17,867 (51%) | 20,421 (58%) | 20,789 (59%) |
+| BRAM tiles | 17 | 19.5 | 19.5 | 19.5 | 19.5 |
+| DSP48 | 64 (80%) | 64 (80%) | 64 (80%) | **64 (80%)**, no extra DSPs | **64 (80%)** |
 
 v2 runs 25% faster and still uses fewer LUTs: removing the per-PE LUTRAM and the
 Cannon shift logic saves more than the second DMA, transpose and shadow
 registers cost (those are mostly flip-flops). Program mode (v2.2) adds only
-about 450 LUTs and 190 registers and keeps the 125 MHz clock.
+about 450 LUTs and 190 registers and keeps the 125 MHz clock. v2.8 (loops,
+events and `VSHIFT`) adds about 600 LUTs over v2.5. The first v2.8 build
+missed timing by 0.56 ns: the ping/pong flip (loop stack -> operand slot ->
+`MOV` range check -> next state, 10 logic levels) was in one clock. The flip
+is now decided while the instruction is fetched (the loop state cannot change
+between fetch and decode), which removes it from that path at no extra cycle.
 
 ## Future plan
 
@@ -418,9 +481,10 @@ simulation and on the board before the next one starts.
 | v2.1 | Interrupt-driven driver (`simd_drv.c`, `test_irq.c`) | ✅ done, tested on the board | 2.94 µs driver + interrupt overhead per multiply; ARM free while the hardware runs |
 | v2.2 | Program mode: instruction memory, decoder, exceptions; `CFG`, `MMUL`, `END` | ✅ done, tested on the board | 11 cycles overhead per `MMUL`; 8 small multiplies 3.3× faster than register mode |
 | 1 (v2.4) | **`MOV`**: copy rows between Matrix A, B and C on chip (any direction), plus `PROG_ENTRY` for several resident programs | ✅ done, tested on the board | LMS 39.87 µs/block vs 58.44 µs (v2 flow) |
-| 2 (v2.7) | **`LOOP`, `WAIT`, `SIGNAL`** + BRAM ping/pong (`PP` flag on `MMUL`, `MOV` and vector ops; DMA-load events) | written on top of v2.5, simulation and board test next | N LMS blocks from one START while the DMA loads the next samples into the other half |
+| 2 (v2.7) | **`LOOP`, `WAIT`, `SIGNAL`** + BRAM ping/pong (`PP` flag on `MMUL`, `MOV`, vector ops and `VSHIFT`; DMA-load events) | ✅ done, tested on the board (v2.8 bitstream) | LMS 23.27 µs/block, all blocks from one RUN |
+| v2.8 | **`VSHIFT`**: shifted copies built on chip (data matrix of FIR / LMS from the raw samples) | ✅ done, tested on the board | **LMS 5.59 µs/block, 1.9× faster than the ARM**; 272 B DMA per block instead of 2 KB |
 | 3 (v2.5) | **`SETS`, `VADD`, `VSUB`, `VMUL`, `VAXPY`** on PE row 0 used as 8 vector lanes (no extra DSPs) | ✅ done, tested on the board (8/8) | 1 row of 8 values per clock; LMS in its natural form (y = Xᵀw, e = d − y, w = w + μXe) is next |
-| 4 | **`MTRANS`**, **`VPERM`**, flag **ACC** (accumulate into C) | later | general matrix/vector programs, K split over several `MMUL`s |
+| 4 | **`MTRANS`**, flag **ACC** (accumulate into C); LMS in natural form with the vector lanes (fewer cycles per block now that the PL is the limit) | next | general matrix/vector programs, K split over several `MMUL`s |
 | 5 | RF demo and report | final | LMS on MATLAB/Python RF samples (`sw/lms/gen_lms_data.py`), measured speed-up vs ARM |
 
 Not planned: a larger PE array (the xc7z010 has 80 DSPs, the 8×8 array uses 64)

@@ -1,7 +1,7 @@
 /* ==========================================================================
  * simd_isa.h - instruction encoding for program mode
  *              (v2.2; MOV in v2.4; vector lanes SETS/VADD/VSUB/VMUL/VAXPY
- *              in v2.5; LOOP, WAIT, SIGNAL, PP in v2.7)
+ *              in v2.5; LOOP, WAIT, SIGNAL, PP in v2.7; VSHIFT in v2.8)
  *              matches rtl/mm_prog_ctrl.v
  *
  *   31    28 27    24 23      16 15       8 7        0
@@ -35,7 +35,7 @@
 #define OP_VSUB     0x6u    /* RD = RS1 - RS2                   (v2.5)     */
 #define OP_VMUL     0x7u    /* RD = RS1 * RS2      (F_Q15 opt.) (v2.5)     */
 #define OP_VAXPY    0x8u    /* RD = s * RS1 + RS2  (F_Q15 opt.) (v2.5)     */
-#define OP_VPERM    0x9u    /* reserved                                    */
+#define OP_VSHIFT   0x9u    /* RD = RS1 shifted by RS2 values   (v2.8)     */
 #define OP_MMUL     0xAu    /* C[RD] = A[RS1] * B[RS2]                     */
 #define OP_MTRANS   0xBu    /* reserved                                    */
 #define OP_LOOP     0xCu    /* repeat up to address RS1, RD times  (v2.7)  */
@@ -114,5 +114,15 @@
 #define I_VSUB(d_mem, d_row, x_mem, x_row, y_mem, y_row)       I_VOP(OP_VSUB, 0, d_mem, d_row, x_mem, x_row, y_mem, y_row)
 #define I_VMUL(fl, d_mem, d_row, x_mem, x_row, y_mem, y_row)   I_VOP(OP_VMUL, fl, d_mem, d_row, x_mem, x_row, y_mem, y_row)
 #define I_VAXPY(fl, d_mem, d_row, x_mem, x_row, y_mem, y_row)  I_VOP(OP_VAXPY, fl, d_mem, d_row, x_mem, x_row, y_mem, y_row)
+
+/* v2.8: shifted copy. Writes the M x N block set by I_CFG (M*N/8 rows) to
+ * d_row: destination row i = values 8i+k .. 8i+k+7 of the source rows read
+ * as one long vector (k = 0..255; reads one extra row when k % 8 != 0).
+ * Source and destination in different memories (as MOV), 1 row per clock.
+ * Use: the shifted copies of a sample stream (FIR / LMS data matrix).      */
+#define I_VSHIFT(d_mem, d_row, s_mem, s_row, k) \
+    SIMD_ENC(OP_VSHIFT, 0, SIMD_OPND(d_mem, d_row), SIMD_OPND(s_mem, s_row), (k))
+#define I_VSHIFT_PP(d_mem, d_row, s_mem, s_row, k) \
+    SIMD_ENC(OP_VSHIFT, F_PP, SIMD_OPND(d_mem, d_row), SIMD_OPND(s_mem, s_row), (k))
 
 #endif

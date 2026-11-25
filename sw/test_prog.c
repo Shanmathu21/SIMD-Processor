@@ -27,6 +27,7 @@
  *   TEST 14 WAIT blocks until the ARM sets an event
  *   TEST 15 exceptions: WAIT timeout, LOOP depth / nesting / count, ABORT in a WAIT
  *   TEST 16 8 chunks streamed through VADD + PP on the vector lanes (v2.5 + v2.7)
+ *   TEST 17 VSHIFT: shifted copies k = 0..15 and a 64-row copy, bit-exact (v2.8)
  * The vector instructions alone are tested by test_vec.c.
  * Copy simd_isa.h too: it has the v2.7 instruction macros.
  * ========================================================================== */
@@ -252,7 +253,7 @@ int main(void)
 
     /* ---------------------------------------------------------- TEST 4 */
     {
-        uint32_t p_ill[]  = { I_CFG(8, 8, 8), SIMD_ENC(OP_VPERM, 0, 0, 0, 0), I_END() };
+        uint32_t p_ill[]  = { I_CFG(8, 8, 8), SIMD_ENC(OP_MTRANS, 0, 0, 0, 0), I_END() };
         uint32_t p_trap[] = { I_CFG(8, 8, 8), 0u, I_END() };
         uint32_t p_size[] = { I_CFG(12, 8, 8), I_MMUL(F_Q15, 0, 0, 0), I_END() };
         uint32_t p_fit[]  = { I_CFG(64, 64, 64), I_MMUL(F_Q15, 8, 0, 0), I_END() };
@@ -264,7 +265,7 @@ int main(void)
         static uint32_t p_long[24];
         int n = 0;
 
-        expect_fault("TEST 4a illegal opcode (VPERM)-> ILLEGAL @1", p_ill,  3, EXC_ILLEGAL, 1);
+        expect_fault("TEST 4a illegal opcode (MTRANS)-> ILLEGAL @1", p_ill,  3, EXC_ILLEGAL, 1);
         expect_fault("TEST 4b zero word -> TRAP / ILLEGAL @1",      p_trap, 3, EXC_ILLEGAL, 1);
         expect_fault("TEST 4c M = 12 -> SIZE @1",                   p_size, 3, EXC_SIZE,    1);
         expect_fault("TEST 4d 64x64 C from row 8 -> SIZE @1",       p_fit,  3, EXC_SIZE,    1);
@@ -594,6 +595,37 @@ int main(void)
             result("TEST 16 stream: VADD with PP on the vector lanes",
                    ok && simd_sig_count() == 8 && !(r.status & MM_PS_SAT));
         }
+    }
+
+    if (simd_hw_minor() < 8) {
+        printf("(TEST 17 skipped: needs the v2.8 bitstream)\r\n");
+    } else {
+        /* ------------------------------------------------------ TEST 17 */
+        /* v2.8 VSHIFT: 16 shifted copies of a stream in A rows 0..71 into C, each
+         * 8 rows (CFG 8 x 8); then one 64-row copy shifted by 5. */
+        uint32_t p[20];
+        int n = 0;
+        for (int i = 0; i < 72 * 8; i++) JA[0][i] = rnd16(30000);
+        ok = check(simd_load(SIMD_MAT_A, JA[0], 72, 0), "stream -> A");
+        p[n++] = I_CFG(8, 8, 8);
+        for (int k = 0; k < 16; k++) p[n++] = I_VSHIFT(MEM_C, 8 * k, MEM_A, 0, k);
+        p[n++] = I_END();
+        ok = ok && check(simd_prog_load(p, n), "prog load") && check(simd_prog_run(TMO), "run");
+        simd_prog_result(&r);
+        for (int k = 0; k < 16; k++)
+            for (int i = 0; i < 64; i++) JR[0][64 * k + i] = JA[0][i + k];
+        ok = ok && rows_equal("VSHIFT k = 0..15", 0, 128, JR[0]);
+        printf("  16 x VSHIFT of 8 rows: %lu PL cycles\r\n", (unsigned long)r.cycles);
+        n = 0;
+        p[n++] = I_CFG(64, 8, 8);
+        p[n++] = I_VSHIFT(MEM_C, 256, MEM_A, 0, 5);
+        p[n++] = I_END();
+        ok = ok && check(simd_prog_load(p, n), "prog load") && check(simd_prog_run(TMO), "run");
+        simd_prog_result(&r);
+        for (int i = 0; i < 512; i++) JR[1][i] = JA[0][i + 5];
+        ok = ok && rows_equal("VSHIFT 64 rows by 5", 256, 64, JR[1]);
+        printf("  VSHIFT of 64 rows: %lu PL cycles\r\n", (unsigned long)r.cycles);
+        result("TEST 17 VSHIFT shifted copies on chip (v2.8)", ok);
     }
 
     simd_get_stats(&s1);
