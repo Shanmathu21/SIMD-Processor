@@ -100,7 +100,7 @@ int main(void)
 
     printf("\r\n===== v2.5: vector instructions on PE row 0 =====\r\n");
     if ((e = simd_init()) != SIMD_OK) { printf("simd_init: %s\r\n", simd_strerror(e)); return 1; }
-    printf("HWCFG 0x%08lx (expect 0x007d0205 for v2.5, 0x007d0207 for v2.7)\r\n",
+    printf("HWCFG 0x%08lx (expect 0x007d0205 v2.5, 0x007d0207 v2.7, 0x007d0208 v2.8)\r\n",
            (unsigned long)mm_rd(MM_HWCFG));
     if (simd_hw_minor() < 5) {                     /* feature level 5 = lanes, 7 = lanes + loops */
         printf("needs the v2.5 or v2.7 bitstream (vector lanes)\r\n");

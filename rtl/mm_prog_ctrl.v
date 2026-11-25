@@ -59,7 +59,11 @@
 //              {RS1, RS2} = timeout in units of 1024 clocks, 0 = wait forever
 //  14  SIGNAL  set SIG_FLAGS bit RD (0..7), count SIG_COUNT, raise the
 //              interrupt and continue                              (v2.7)
-//   9, 11, 15: reserved for VPERM, MTRANS -> illegal-instruction fault for now
+//   9  VSHIFT  RD = RS1 shifted by k = RS2 values (0..255), M x N block   (v2.8)
+//              (M*N/8 rows written, M*N/8 + 1 read when k mod 8 != 0):
+//              row i of RD = values 8i+k .. 8i+k+7 of RS1 read as one vector.
+//              RD and RS1 in different memories (as MOV); FLAGS bit3 PP.
+//  11, 15: reserved for MTRANS -> illegal-instruction fault for now
 //
 // PP (ping/pong): inside a loop, on every second pass (2nd, 4th, ...) an
 //   operand of an instruction with PP set is moved to the other half of its
@@ -93,7 +97,7 @@
 //   FETCH -> DECODE -> (CFG, SETS, WAIT, SIGNAL: NEXT) | (LOOP: FETCH)
 //                    | (MMUL: CHK1 -> CHK2 -> ISSUE -> WAIT -> NEXT)
 //                    | (MOV: VWAIT -> NEXT)
-//                    | (VADD..VAXPY: CHK1 -> CHK2 -> VWAIT -> NEXT)
+//                    | (VADD..VAXPY, VSHIFT: CHK1 -> CHK2 -> VWAIT -> NEXT)
 //   NEXT goes back to the loop start, leaves a finished loop, or steps the
 //   PC. 7 clocks of overhead per MMUL; the size check is pipelined over two
 //   clocks like in ctrl_regs so the 125 MHz timing is kept.
@@ -167,6 +171,7 @@ module mm_prog_ctrl #(
     output reg  [15:0]               vu_scalar,
     output reg  [1:0]                vu_y_mem,
     output reg  [$clog2(DEPTH)-1:0] vu_y_row,
+    output reg  [2:0]                vu_shift,   // v2.8 VSHIFT lane shift (MOV engine)
     input  wire                      vu_sat,
     input  wire                      vu_busy,
     input  wire                      vu_done,
@@ -189,7 +194,8 @@ module mm_prog_ctrl #(
 
     // ---------------------------------------------------------- ISA constants
     localparam [3:0] OP_TRAP = 4'd0, OP_END = 4'd1, OP_CFG = 4'd2, OP_SETS = 4'd3, OP_MOV = 4'd4,
-                     OP_VADD = 4'd5, OP_VSUB = 4'd6, OP_VMUL = 4'd7, OP_VAXPY = 4'd8, OP_MMUL = 4'd10,
+                     OP_VADD = 4'd5, OP_VSUB = 4'd6, OP_VMUL = 4'd7, OP_VAXPY = 4'd8,
+                     OP_VSHIFT = 4'd9, OP_MMUL = 4'd10,
                      OP_LOOP = 4'd12, OP_WAIT = 4'd13, OP_SIGNAL = 4'd14;
     localparam [1:0] MEM_A = 2'd0, MEM_B = 2'd1, MEM_C = 2'd2, MEM_S = 2'd3;
     localparam       NSLOT = DEPTH / N;           // slots per memory (64)
@@ -232,6 +238,10 @@ module mm_prog_ctrl #(
     reg  [2:0]    v_op;
     reg           v_q15;
     reg  [1:0]    v_xm, v_ym, v_dm;
+    // v2.8 VSHIFT
+    reg           is_shf;                     // current instruction is VSHIFT
+    reg  [2:0]    v_sh;                       // lane shift (k mod 8)
+    reg  [AB+1:0] sh_src;                     // first source row incl. k / 8, wide for the check
 
     wire [31:0]   imem_pc = imem[pc[IAW-1:0]];
 
@@ -252,11 +262,22 @@ module mm_prog_ctrl #(
     wire          in_loop = (sp != 3'd0);
 
     // ---------------------------------------------------------- ping/pong operands
+    // v2.8 timing: the flips are decided in S_FETCH from the instruction being
+    // fetched (imem_pc) and registered with ir. The loop state cannot change
+    // between FETCH and DECODE, so the result is the same as deciding in DECODE,
+    // but the loop-stack lookup is no longer in front of the size checks.
     wire [3:0]    pp_mask = in_loop ? {1'b0, ls_mask[top]} : 4'b0000;
-    wire          pp_on   = flg[3] && in_loop && ls_odd[top];
-    wire          flip_rd  = pp_on && pp_mask[rd[7:6]];
-    wire          flip_rs1 = pp_on && pp_mask[rs1[7:6]];
-    wire          flip_rs2 = pp_on && pp_mask[rs2[7:6]];
+    wire          pp_on_f = imem_pc[27] && in_loop && ls_odd[top];
+    reg           flip_rd, flip_rs1, flip_rs2;
+    always @(posedge aclk) begin
+        if (rst) begin
+            flip_rd <= 1'b0;  flip_rs1 <= 1'b0;  flip_rs2 <= 1'b0;
+        end else if (state == S_FETCH) begin
+            flip_rd  <= pp_on_f && pp_mask[imem_pc[23:22]];
+            flip_rs1 <= pp_on_f && pp_mask[imem_pc[15:14]];
+            flip_rs2 <= pp_on_f && pp_mask[imem_pc[7:6]];
+        end
+    end
     wire [5:0]    s_rd  = rd[5:0]  ^ (flip_rd  ? HSLOT : 6'd0);   // effective slots
     wire [5:0]    s_rs1 = rs1[5:0] ^ (flip_rs1 ? HSLOT : 6'd0);
     wire [5:0]    s_rs2 = rs2[5:0] ^ (flip_rs2 ? HSLOT : 6'd0);
@@ -300,6 +321,12 @@ module mm_prog_ctrl #(
     wire [17:0] vy_end = {{(18-AB){1'b0}}, pbb} + (mn_r >> LB);
     wire [17:0] vd_end = {{(18-AB){1'b0}}, pcb} + (mn_r >> LB);
     wire [15:0] vrows  = mn_r >> LB;                          // rows of the M x N block
+
+    // VSHIFT (v2.8): RD = dst, RS1 = src, RS2 = shift k in values; FLAGS bit3 = PP.
+    // Source and destination in different memories (as MOV), not the scalar memory.
+    wire shf_operands_ok = (flg[2:0] == 3'd0) && (rd[7:6] != MEM_S) && (rs1[7:6] != MEM_S) &&
+                           (rd[7:6] != rs1[7:6]);
+    wire [17:0] vs_end = {{(16-AB){1'b0}}, sh_src} + (mn_r >> LB) + ((v_sh != 3'd0) ? 18'd1 : 18'd0);
 
     // LOOP checks: RD = count, RS1 = last instruction of the body, FLAGS[2:0] = ping/pong mask
     wire loop_operands_ok = (flg[3] == 1'b0) && (rs2 == 8'd0) && (rs1 > pc) && (rs1 < IDEPTH);
@@ -362,6 +389,7 @@ module mm_prog_ctrl #(
             vu_src_row <= {AB{1'b0}};  vu_dst_row <= {AB{1'b0}};  vu_rows <= {(AB+1){1'b0}};
             vu_op <= 3'd0;  vu_q15 <= 1'b0;  vu_scalar <= 16'd0;  vu_y_mem <= MEM_B;  vu_y_row <= {AB{1'b0}};
             scalar <= 16'd0;  is_vec <= 1'b0;  v_op <= 3'd1;  v_q15 <= 1'b0;
+            is_shf <= 1'b0;  v_sh <= 3'd0;  sh_src <= {(AB+2){1'b0}};  vu_shift <= 3'd0;
             v_xm <= MEM_A;  v_ym <= MEM_B;  v_dm <= MEM_C;
             sp <= 3'd0;  ls_odd <= 4'd0;
             for (li = 0; li < 4; li = li + 1) begin
@@ -436,6 +464,7 @@ module mm_prog_ctrl #(
                         exc_cause <= EXC_OPERAND;  epc <= pc;  state <= S_IDLE;
                     end else begin
                         is_vec <= 1'b1;
+                        is_shf <= 1'b0;
                         v_op   <= (opc == OP_VADD) ? 3'd1 : (opc == OP_VSUB) ? 3'd2 :
                                   (opc == OP_VMUL) ? 3'd3 : 3'd4;
                         v_q15  <= flg[0];
@@ -451,6 +480,7 @@ module mm_prog_ctrl #(
                         exc_cause <= EXC_OPERAND;  epc <= pc;  state <= S_IDLE;
                     end else begin
                         is_vec <= 1'b0;
+                        is_shf <= 1'b0;
                         p_qs  <= flg[0];
                         p_ta  <= flg[1];
                         pab   <= slot_row(s_rs1);
@@ -472,9 +502,24 @@ module mm_prog_ctrl #(
                         vu_dst_row <= slot_row(s_rd);
                         vu_rows    <= rs2 << LB;      // slots -> rows (at most DEPTH)
                         vu_op      <= 3'd0;           // MOV
+                        vu_shift   <= 3'd0;
                         is_vec     <= 1'b0;
+                        is_shf     <= 1'b0;
                         vu_start   <= 1'b1;           // seen by the vector_unit next clock
                         state      <= S_VWAIT;
+                    end
+                OP_VSHIFT:                           // v2.8: shifted row copy (MOV engine)
+                    if (!shf_operands_ok) begin
+                        prog_running <= 1'b0;  prog_fault <= 1'b1;  prog_irq <= 1'b1;
+                        exc_cause <= EXC_OPERAND;  epc <= pc;  state <= S_IDLE;
+                    end else begin
+                        is_vec <= 1'b0;
+                        is_shf <= 1'b1;
+                        v_xm   <= rs1[7:6];  v_dm <= rd[7:6];
+                        v_sh   <= rs2[2:0];
+                        sh_src <= slot_row(s_rs1) + {{(AB-3){1'b0}}, rs2[7:3]};
+                        pcb    <= slot_row(s_rd);
+                        state  <= S_CHK1;
                     end
                 OP_LOOP:                             // v2.7: push a loop
                     if (!loop_operands_ok) begin
@@ -533,7 +578,20 @@ module mm_prog_ctrl #(
                 state      <= S_CHK2;
             end
             S_CHK2:
-                if (is_vec) begin                    // v2.5: M x N block, M*N/8 rows each
+                if (is_shf) begin                    // v2.8: M x N block, M*N/8 rows written
+                    if (dims_vok_r && vs_end <= DEPTH && vd_end <= DEPTH) begin
+                        vu_op      <= 3'd0;          // MOV engine with a lane shift
+                        vu_shift   <= v_sh;
+                        vu_src_mem <= v_xm;  vu_src_row <= sh_src[AB-1:0];
+                        vu_dst_mem <= v_dm;  vu_dst_row <= pcb;
+                        vu_rows    <= vrows[AB:0];
+                        vu_start   <= 1'b1;
+                        state      <= S_VWAIT;
+                    end else begin
+                        prog_running <= 1'b0;  prog_fault <= 1'b1;  prog_irq <= 1'b1;
+                        exc_cause <= EXC_SIZE;  epc <= pc;  state <= S_IDLE;
+                    end
+                end else if (is_vec) begin                   // v2.5: M x N block, M*N/8 rows each
                     if (dims_vok_r && vx_end <= DEPTH && vy_end <= DEPTH && vd_end <= DEPTH) begin
                         vu_op      <= v_op;
                         vu_q15     <= v_q15;

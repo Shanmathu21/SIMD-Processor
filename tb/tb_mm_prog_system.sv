@@ -49,7 +49,7 @@ module tb_mm_prog_system;
                             PROG_ENTRY = 12'h68, EVENT = 12'h6C, SIG_FLAGS = 12'h70,
                             SIG_COUNT = 12'h74, IMEM = 12'h400;
     // instruction set (mm_prog_ctrl.v)
-    localparam int OP_TRAP = 0, OP_END = 1, OP_CFG = 2, OP_MOV = 4, OP_SETS = 3, OP_VADD = 5, OP_VSUB = 6, OP_VMUL = 7, OP_VAXPY = 8, OP_VPERM = 9, OP_MMUL = 10,
+    localparam int OP_TRAP = 0, OP_END = 1, OP_CFG = 2, OP_MOV = 4, OP_SETS = 3, OP_VADD = 5, OP_VSUB = 6, OP_VMUL = 7, OP_VAXPY = 8, OP_VSHIFT = 9, OP_MMUL = 10, OP_MTRANS = 11,
                    OP_LOOP = 12, OP_WAIT = 13, OP_SIGNAL = 14;
     localparam int F_Q15 = 1, F_TA = 2, F_ACC = 4, F_PP = 8;
     localparam int PP_A = 1, PP_B = 2, PP_C = 4, EV_LOAD_A = 6;
@@ -179,6 +179,11 @@ module tb_mm_prog_system;
         if (r > 32767)  return 16'sh7FFF;
         if (r < -32768) return 16'sh8000;
         return r[DW-1:0];
+    endfunction
+    // v2.8 VSHIFT: RD = destination, RS1 = source, RS2 = shift k in values
+    function automatic logic [31:0] i_vshift(input int fl, input int dm, input int dr,
+                                             input int sm, input int sr, input int k);
+        return enc(OP_VSHIFT, fl, opnd(dm, dr), opnd(sm, sr), k);
     endfunction
     task automatic chk(input string name, input logic [31:0] got, input logic [31:0] exp);
         checks++;
@@ -410,8 +415,8 @@ module tb_mm_prog_system;
         if (errors == e0) $display("  PASS  3: 64x64x64 program %0d cycles (register mode ~4123)", cyc);
 
         // ---------------------------------------------------- 4: exceptions
-        P = {i_cfg(8, 8, 8), enc(OP_VPERM, 0, 0, 0, 0), i_end()};
-        expect_fault("4a: illegal opcode (VPERM not implemented)", EXC_ILLEGAL, 1);
+        P = {i_cfg(8, 8, 8), enc(OP_MTRANS, 0, 0, 0, 0), i_end()};
+        expect_fault("4a: illegal opcode (MTRANS not implemented)", EXC_ILLEGAL, 1);
         P = {i_cfg(8, 8, 8), 32'h0000_0000, i_end()};
         expect_fault("4b: TRAP (all-zero word)", EXC_ILLEGAL, 1);
         P = {i_cfg(12, 8, 8), i_mmul(F_Q15, 0, 0, 0), i_end()};
@@ -825,6 +830,78 @@ module tb_mm_prog_system;
         check_c("18b: chunk 3 + y, odd pass -> C[256]", 1, 256, 16, N);
         if (errors == e0) $display("  PASS  18: VADD with PP in a 4-chunk stream, %0d cycles", cyc);
         bfm.write(EVENT, 32'h0000_FF00);
+
+        // ---------------------------------------------------- 19: v2.8 VSHIFT (shifted row copy)
+        e0 = errors;
+        for (int i = 0; i < 80*N; i++) DA[i] = rnd(-30000, 30000);
+        for (int i = 0; i < 8*N; i++)  DB[i] = rnd(-30000, 30000);
+        dma_load_ab(0, 80*N, 0, 8*N);                       // source: A rows 0..79
+        begin
+            int ks[4] = '{0, 1, 7, 8};
+            P = {i_cfg(8, 8, 8)};                           // 8 x 8 = 8 rows per VSHIFT
+            for (int t = 0; t < 4; t++) P.push_back(i_vshift(0, MEM_C, 64*t, MEM_A, 0, ks[t]));
+            P.push_back(i_end());
+            load_prog();
+            s0 = n_seq_start;
+            run_prog(ps, cyc);
+            chk("19: PROG_STATUS = DONE", ps & 32'hFF, 32'h2);
+            chk("19: no sequencer start", n_seq_start - s0, 0);
+            for (int t = 0; t < 4; t++) begin
+                for (int i = 0; i < 8*N; i++) EXP[0][i] = DA[i + ks[t]];
+                check_c($sformatf("19a: VSHIFT by %0d", ks[t]), 0, 64*t, 8, 8);
+            end
+            $display("  INFO  19a: 4 x VSHIFT of 8 rows (k = 0, 1, 7, 8): %0d cycles", cyc);
+        end
+        begin
+            int ks[4] = '{3, 9, 15, 37};
+            P = {i_cfg(8, 8, 8)};
+            for (int t = 0; t < 4; t++) P.push_back(i_vshift(0, MEM_C, 64*t, MEM_A, 64, ks[t]));
+            P.push_back(i_end());
+            load_prog();
+            run_prog(ps, cyc);
+            chk("19b: PROG_STATUS = DONE", ps & 32'hFF, 32'h2);
+            for (int t = 0; t < 4; t++) begin
+                for (int i = 0; i < 8*N; i++) EXP[0][i] = DA[64*N + i + ks[t]];
+                check_c($sformatf("19b: VSHIFT by %0d from row 64", ks[t]), 0, 64*t, 8, 8);
+            end
+        end
+        // 64 rows, odd shift, destination B -> MOV to C for the check
+        P = {i_cfg(64, 8, 8), i_vshift(0, MEM_B, 256, MEM_A, 8, 5), i_mov(MEM_C, 0, MEM_B, 256, 64), i_end()};
+        load_prog();
+        run_prog(ps, cyc);
+        chk("19c: PROG_STATUS = DONE", ps & 32'hFF, 32'h2);
+        for (int i = 0; i < 64*N; i++) EXP[0][i] = DA[8*N + i + 5];
+        check_c("19c: 64-row VSHIFT by 5 into B", 0, 0, 64, 8);
+        // ping/pong: two passes, source A[0|256], destination C[0|256]
+        for (int i = 0; i < 16*N; i++) EXP[1][i] = DA[i + 3];
+        for (int i = 0; i < 16*N; i++) DA[i] = rnd(-30000, 30000);
+        dma_load_ab(256, 16*N, 0, 8*N);
+        for (int i = 0; i < 8*N; i++) EXP[2][i] = DA[i + 3];
+        P = {i_cfg(8, 8, 8),
+             i_loop(2, 2, PP_A | PP_C),
+             i_vshift(F_PP, MEM_C, 0, MEM_A, 0, 3),
+             i_end()};
+        load_prog();
+        run_prog(ps, cyc);
+        chk("19d: PROG_STATUS = DONE", ps & 32'hFF, 32'h2);
+        check_c("19d: VSHIFT PP, even pass A[0]   -> C[0]",   1, 0,   8, 8);
+        check_c("19d: VSHIFT PP, odd pass  A[256] -> C[256]", 2, 256, 8, 8);
+        // exceptions
+        P = {i_cfg(8, 8, 8), i_vshift(0, MEM_A, 128, MEM_A, 0, 1), i_end()};
+        expect_fault("19e: VSHIFT source = destination memory", EXC_OPERAND, 1);
+        P = {i_cfg(8, 8, 8), i_vshift(0, MEM_S, 0, MEM_A, 0, 1), i_end()};
+        expect_fault("19f: VSHIFT into the scalar memory", EXC_OPERAND, 1);
+        P = {i_cfg(8, 8, 8), i_vshift(F_Q15, MEM_C, 0, MEM_A, 0, 1), i_end()};
+        expect_fault("19g: VSHIFT with a reserved flag", EXC_OPERAND, 1);
+        P = {i_cfg(8, 8, 8), i_vshift(0, MEM_C, 0, MEM_A, 504, 1), i_end()};
+        expect_fault("19h: VSHIFT reads past the end of A", EXC_SIZE, 1);
+        P = {i_cfg(8, 8, 8), i_vshift(0, MEM_C, 0, MEM_A, 504, 8), i_end()};
+        expect_fault("19i: VSHIFT k = 8 past the end of A", EXC_SIZE, 1);
+        P = {i_cfg(8, 8, 8), i_vshift(0, MEM_C, 0, MEM_A, 504, 0), i_vshift(0, MEM_C, 64, MEM_A, 0, 255), i_end()};
+        load_prog();
+        run_prog(ps, cyc);
+        chk("19j: k = 0 from the last slot and k = 255 run", ps & 32'hFF, 32'h2);
+        if (errors == e0) $display("  PASS  19: VSHIFT");
 
         if (errors == 0) $display("RESULT: PASS  (%0d checks)", checks);
         else             $display("RESULT: FAIL  (%0d errors / %0d checks)", errors, checks);

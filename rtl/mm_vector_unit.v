@@ -20,6 +20,13 @@
 //       x and y must be in different memories; the destination may be the
 //       memory of x or y: then reads and writes share that port and the
 //       engine leaves a free clock for each write (about 2 clocks per row).
+// v2.8: VSHIFT - MOV with a lane shift sh (1..7): reads n+1 source rows and
+//       writes n rows, row i = values 8i+sh .. 8i+sh+7 of the source taken
+//       as one long vector (lanes sh..7 of row i, lanes 0..sh-1 of row i+1).
+//       The previous row is kept in a register, so it is still 1 row/clock.
+//       prog_ctrl adds whole rows of the shift (k / 8) to the source row.
+//       Use: the shifted copies of a sample stream (delay line, FIR / LMS
+//       data matrix) are built on chip from the new samples only.
 //
 // Which BRAM ports
 //   Only the compute-side ports are used, the same ones the matrix engine uses:
@@ -65,6 +72,7 @@ module mm_vector_unit #(
     input  wire [DW-1:0]             vu_scalar,    // VAXPY s (v2.5)
     input  wire [1:0]                vu_y_mem,     // second operand y (v2.5)
     input  wire [$clog2(DEPTH)-1:0] vu_y_row,
+    input  wire [2:0]                vu_shift,     // MOV only: VSHIFT lane shift 0..7 (v2.8)
     output wire                      vu_busy,
     output wire                      vu_done,      // 1-clock pulse
     output reg                       vu_sat,       // last vector op saturated (v2.5)
@@ -106,11 +114,31 @@ module mm_vector_unit #(
     reg  [AB-1:0] rd_addr_q, wr_addr_q;
     reg  [RW-1:0] wr_data_q;
     reg  [RW-1:0] cap_a, cap_b, cap_c;           // stage C: BRAM outputs, registered
-    reg           mv_busy, mv_done;              // MOV engine (v2.4, unchanged)
+    reg           mv_busy, mv_done;              // MOV engine (v2.4)
+    reg  [2:0]    sh_q;                          // v2.8 VSHIFT: lane shift (0 = plain MOV)
+    reg           skip_q;                        // v2.8: first source row only fills prev_q
+    reg  [RW-1:0] prev_q;                        // v2.8: previous source row
 
     // source row (from the registered BRAM outputs)
     wire [RW-1:0] src_data = (src_q == MEM_A) ? cap_a :
                              (src_q == MEM_B) ? cap_b : cap_c;
+
+    // v2.8 VSHIFT window: lanes sh .. 7 of the previous row, then lanes 0 .. sh-1
+    // of this row (lane 0 = bits DW-1:0). sh = 0 is a plain MOV.
+    wire [2*RW-1:0] pair = {src_data, prev_q};
+    reg  [RW-1:0]   win;
+    always @(*) begin
+        case (sh_q)
+            3'd1:    win = pair[1*DW +: RW];
+            3'd2:    win = pair[2*DW +: RW];
+            3'd3:    win = pair[3*DW +: RW];
+            3'd4:    win = pair[4*DW +: RW];
+            3'd5:    win = pair[5*DW +: RW];
+            3'd6:    win = pair[6*DW +: RW];
+            3'd7:    win = pair[7*DW +: RW];
+            default: win = src_data;
+        endcase
+    end
 
     // ---------------------------------------------------------- port drive
     // a memory is either the source (read) or the destination (write) of a MOV
@@ -140,6 +168,7 @@ module mm_vector_unit #(
             rd_ptr <= {AB{1'b0}};  wr_ptr <= {AB{1'b0}};  rd_left <= {(AB+1){1'b0}};
             rd_en_q <= 1'b0;  d_v <= 1'b0;  c_v <= 1'b0;  wr_en_q <= 1'b0;
             rd_addr_q <= {AB{1'b0}};  wr_addr_q <= {AB{1'b0}};  wr_data_q <= {RW{1'b0}};
+            sh_q <= 3'd0;  skip_q <= 1'b0;
         end else begin
             mv_done <= 1'b0;
 
@@ -149,7 +178,10 @@ module mm_vector_unit #(
                 dst_q   <= vu_dst_mem;
                 rd_ptr  <= vu_src_row;
                 wr_ptr  <= vu_dst_row;
-                rd_left <= vu_rows;
+                // VSHIFT reads one row more than it writes
+                rd_left <= vu_rows + ((vu_shift != 3'd0) ? 1'b1 : 1'b0);
+                sh_q    <= vu_shift;
+                skip_q  <= (vu_shift != 3'd0);
                 rd_en_q <= 1'b0;  d_v <= 1'b0;  c_v <= 1'b0;  wr_en_q <= 1'b0;
             end else if (mv_busy) begin
                 // R: present the next read
@@ -165,12 +197,17 @@ module mm_vector_unit #(
                 d_v <= rd_en_q;
                 // C: cap_a/b/c take the BRAM outputs at this edge
                 c_v <= d_v;
-                // W: select the source row and present the write
-                wr_en_q <= c_v;
+                // W: select the source row (shifted window for VSHIFT) and
+                // present the write; VSHIFT's first source row is only kept
+                wr_en_q <= c_v && !skip_q;
                 if (c_v) begin
-                    wr_data_q <= src_data;
-                    wr_addr_q <= wr_ptr;
-                    wr_ptr    <= wr_ptr + 1'b1;
+                    prev_q <= src_data;
+                    skip_q <= 1'b0;
+                    if (!skip_q) begin
+                        wr_data_q <= win;
+                        wr_addr_q <= wr_ptr;
+                        wr_ptr    <= wr_ptr + 1'b1;
+                    end
                 end
                 // finished when the only thing left is the write the BRAM takes now
                 if (rd_left == 0 && !rd_en_q && !d_v && !c_v) begin
