@@ -23,7 +23,9 @@ module tb_mm_writeback;
         .aclk(clk), .aresetn(aresetn), .start(start), .qshift(qshift),
         .wb_v(wb_v), .wb_addr(wb_addr), .row_acc(row_acc), .sat(sat),
         .bram_c_clk(c_clk), .bram_c_en(c_en), .bram_c_we(c_we), .bram_c_addr(c_addr),
-        .bram_c_wrdata(c_din), .bram_c_rddata('0));
+        .bram_c_wrdata(c_din), .bram_c_rddata('0),
+        // v2.4 vector_unit port share: idle in this unit test
+        .vu_c_en(1'b0), .vu_c_we(1'b0), .vu_c_addr('0), .vu_c_wdata('0), .c_rddata());
 
     int errors = 0, checks = 0;
 

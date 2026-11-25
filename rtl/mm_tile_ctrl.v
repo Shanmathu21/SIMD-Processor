@@ -18,6 +18,10 @@
 //   registers hold the finished tile. The 8 rows go to write_back (one per
 //   clock) while the array already computes the next tile.
 //
+// v2.4: while the sequencer is idle, the vector_unit (MOV) can use port B of
+//   Matrix A and B for reads and writes (vu_*_en selects it); its read data
+//   comes back on feed_a / feed_b, which transpose_feed ignores (feed_v = 0).
+//
 // Pointers use additions only:
 //   A block = a_base + ti*a_di + s*a_ds, row step a_sr
 //   B block = b_base + tj      + s*b_ds, row step b_sr
@@ -90,7 +94,17 @@ module mm_tile_ctrl #(
     output wire [$clog2(N)-1:0]      pe_rd_row,
     // ---------------- to mm_writeback
     output wire                      wb_v,
-    output wire [$clog2(DEPTH)-1:0]  wb_addr
+    output wire [$clog2(DEPTH)-1:0]  wb_addr,
+    // ---------------- v2.4: vector_unit shares port B of Matrix A and B
+    // (only while the sequencer is idle; reads come back on feed_a / feed_b)
+    input  wire                      vu_a_en,
+    input  wire                      vu_a_we,
+    input  wire [$clog2(DEPTH)-1:0]  vu_a_addr,
+    input  wire [N*DW-1:0]           vu_a_wdata,
+    input  wire                      vu_b_en,
+    input  wire                      vu_b_we,
+    input  wire [$clog2(DEPTH)-1:0]  vu_b_addr,
+    input  wire [N*DW-1:0]           vu_b_wdata
 );
     localparam LB = $clog2(N);
     localparam AB = $clog2(DEPTH);
@@ -120,12 +134,14 @@ module mm_tile_ctrl #(
     reg           fin;
 
     // ------------------------------------------------ outputs
-    assign bram_a_clk    = aclk;   assign bram_a_rst = 1'b0;
-    assign bram_a_en     = busy;   assign bram_a_we  = 1'b0;
-    assign bram_a_addr   = ra;     assign bram_a_wrdata = {N*DW{1'b0}};
-    assign bram_b_clk    = aclk;   assign bram_b_rst = 1'b0;
-    assign bram_b_en     = busy;   assign bram_b_we  = 1'b0;
-    assign bram_b_addr   = rb;     assign bram_b_wrdata = {N*DW{1'b0}};
+    // port B of Matrix A / B: sequencer reads, or the vector_unit (v2.4) when it
+    // drives vu_*_en (never at the same time: prog_ctrl runs one instruction at a time)
+    assign bram_a_clk    = aclk;                     assign bram_a_rst = 1'b0;
+    assign bram_a_en     = busy | vu_a_en;           assign bram_a_we  = vu_a_we;
+    assign bram_a_addr   = vu_a_en ? vu_a_addr : ra; assign bram_a_wrdata = vu_a_wdata;
+    assign bram_b_clk    = aclk;                     assign bram_b_rst = 1'b0;
+    assign bram_b_en     = busy | vu_b_en;           assign bram_b_we  = vu_b_we;
+    assign bram_b_addr   = vu_b_en ? vu_b_addr : rb; assign bram_b_wrdata = vu_b_wdata;
 
     assign feed_ta   = ta_r;
     assign feed_a    = bram_a_rddata;

@@ -7,7 +7,7 @@
 #               AXI Interconnect (GP0 control), 2 x AXI SmartConnect (HP0, HP2),
 #               3 x Block Memory Generator (Matrix A / B / C BRAM),
 #               Processor System Reset, Concat (interrupts)
-#  Our blocks : ctrl_regs, prog_ctrl (v2.2), stream_loader_a, stream_loader_b, sequencer,
+#  Our blocks : ctrl_regs, prog_ctrl (v2.2), vector_unit (v2.4), stream_loader_a, stream_loader_b, sequencer,
 #               transpose_feed, pe_array_8x8, write_back, stream_unloader
 #               (module references - each is one box in the diagram)
 #
@@ -95,6 +95,7 @@ mm_bram bram_matrix_c
 foreach {cell module} {
     ctrl_regs        mm_axil_regs
     prog_ctrl        mm_prog_ctrl
+    vector_unit      mm_vector_unit
     stream_loader_a  mm_axis_loader
     stream_loader_b  mm_axis_loader
     sequencer        mm_tile_ctrl
@@ -137,7 +138,7 @@ apply_bd_automation -rule xilinx.com:bd_rule:axi4 -config {Clk_master {Auto} Clk
 set clk  [get_bd_pins processing_system7_0/FCLK_CLK0]
 set rstc [lindex [get_bd_cells -filter {VLNV =~ "*proc_sys_reset*"}] 0]
 set rstn [get_bd_pins $rstc/peripheral_aresetn]
-foreach c {prog_ctrl stream_loader_a stream_loader_b sequencer transpose_feed pe_array_8x8 write_back stream_unloader} {
+foreach c {prog_ctrl vector_unit stream_loader_a stream_loader_b sequencer transpose_feed pe_array_8x8 write_back stream_unloader} {
     connect_bd_net $clk  [get_bd_pins $c/aclk]
     connect_bd_net $rstn [get_bd_pins $c/aresetn]
 }
@@ -169,6 +170,17 @@ foreach p {prog_run prog_abort imem_we imem_waddr imem_wdata imem_raddr} { mm_ne
 foreach p {imem_rdata prog_running prog_done prog_fault prog_sat prog_pc exc_pc exc_cause prog_irq} {
     mm_net prog_ctrl/$p ctrl_regs/$p
 }
+mm_net ctrl_regs/prog_entry prog_ctrl/prog_entry
+
+# v2.4: vector_unit (MOV). Commands from prog_ctrl; it shares the compute-side
+# BRAM ports through the sequencer (A, B port B) and write_back (C port A).
+foreach p {vu_start vu_src_mem vu_src_row vu_dst_mem vu_dst_row vu_rows} { mm_net prog_ctrl/$p vector_unit/$p }
+foreach p {vu_busy vu_done} { mm_net vector_unit/$p prog_ctrl/$p }
+foreach p {vu_a_en vu_a_we vu_a_addr vu_a_wdata vu_b_en vu_b_we vu_b_addr vu_b_wdata} {
+    mm_net vector_unit/$p sequencer/$p
+}
+foreach p {vu_c_en vu_c_we vu_c_addr vu_c_wdata} { mm_net vector_unit/$p write_back/$p }
+mm_net write_back/c_rddata vector_unit/c_rddata
 mm_net ctrl_regs/load_a_arm        stream_loader_a/load_arm
 mm_net ctrl_regs/load_a_addr       stream_loader_a/load_addr
 mm_net stream_loader_a/rows_loaded ctrl_regs/rows_a
@@ -184,8 +196,8 @@ mm_net sequencer/feed_pos    transpose_feed/in_pos
 mm_net sequencer/feed_first  transpose_feed/in_first
 mm_net sequencer/feed_last   transpose_feed/in_last
 mm_net sequencer/feed_ta     transpose_feed/ta
-mm_net sequencer/feed_a      transpose_feed/a_row
-mm_net sequencer/feed_b      transpose_feed/b_row
+mm_net sequencer/feed_a      {transpose_feed/a_row vector_unit/a_rddata}
+mm_net sequencer/feed_b      {transpose_feed/b_row vector_unit/b_rddata}
 foreach p {a_vec b_vec mac_v mac_first mac_last} { mm_net transpose_feed/$p pe_array_8x8/$p }
 mm_net pe_array_8x8/tile_ready sequencer/tile_ready
 mm_net sequencer/pe_rd_row     pe_array_8x8/pe_rd_row

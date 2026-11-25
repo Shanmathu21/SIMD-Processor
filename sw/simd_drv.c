@@ -303,32 +303,56 @@ int simd_prog_supported(void)
     return (int)mm_rd(MM_IMEM_DEPTH);           /* reads 0 on a v2 bitstream */
 }
 
-int simd_prog_load(const uint32_t *code, int words)
+int simd_prog_load_at(int addr, const uint32_t *code, int words)
 {
     int depth = simd_prog_supported();
     if (!depth) return SIMD_E_NOPROG;
-    if (words <= 0 || words > depth) return SIMD_E_ARG;
+    if (addr < 0 || words <= 0 || addr + words > depth) return SIMD_E_ARG;
     if (mm_rd(MM_PROG_STATUS) & MM_PS_RUNNING) return SIMD_E_BUSY;
-    for (int i = 0; i < words; i++) mm_wr(MM_IMEM + 4u * i, code[i]);
+    for (int i = 0; i < words; i++) mm_wr(MM_IMEM + 4u * (addr + i), code[i]);
     for (int i = 0; i < words; i++)             /* read back: catches a wrong bitstream */
-        if (mm_rd(MM_IMEM + 4u * i) != code[i]) return SIMD_E_NOPROG;
+        if (mm_rd(MM_IMEM + 4u * (addr + i)) != code[i]) return SIMD_E_NOPROG;
     return SIMD_OK;
 }
 
-int simd_prog_start(void)
+int simd_prog_load(const uint32_t *code, int words)
+{
+    return simd_prog_load_at(0, code, words);
+}
+
+static int entry_now = -1;                       /* last value written to PROG_ENTRY */
+
+int simd_prog_start_at(int entry)
 {
     if (!simd_prog_supported()) return SIMD_E_NOPROG;
+    if (entry < 0 || entry > 255) return SIMD_E_ARG;
     if (mm_rd(MM_STATUS) & MM_ST_BUSY) return SIMD_E_BUSY;   /* multiply or program running */
+    if (entry != entry_now) {
+        mm_wr(MM_PROG_ENTRY, (uint32_t)entry);
+        /* a v2.2 bitstream has no PROG_ENTRY (reads 0): only entry 0 works there */
+        if ((int)mm_rd(MM_PROG_ENTRY) != entry) return SIMD_E_NOPROG;
+        entry_now = entry;
+    }
     ev_ack[EVI_PROG] = ev_cnt[EVI_PROG];
     prog_pending = 1;                            /* the next ctrl interrupt is ours */
     mm_wr(MM_PROG_CTRL, 1);
     return SIMD_OK;
 }
 
+int simd_prog_start(void)
+{
+    return simd_prog_start_at(0);
+}
+
+int simd_prog_run_at(int entry, uint32_t timeout_us)
+{
+    int e = simd_prog_start_at(entry);
+    return e ? e : simd_wait(SIMD_EV_PROG, timeout_us);
+}
+
 int simd_prog_run(uint32_t timeout_us)
 {
-    int e = simd_prog_start();
-    return e ? e : simd_wait(SIMD_EV_PROG, timeout_us);
+    return simd_prog_run_at(0, timeout_us);
 }
 
 void simd_prog_abort(void)

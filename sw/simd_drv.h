@@ -108,6 +108,10 @@ int  simd_prog_supported(void);                         /* instruction words, 0 
 int  simd_prog_load(const uint32_t *code, int words);   /* writes + verifies IMEM      */
 int  simd_prog_start(void);                             /* RUN; then simd_wait(SIMD_EV_PROG) */
 int  simd_prog_run(uint32_t timeout_us);                /* start + wait                */
+/* v2.4: several programs in IMEM, each started at its own address */
+int  simd_prog_load_at(int addr, const uint32_t *code, int words);
+int  simd_prog_start_at(int entry);
+int  simd_prog_run_at(int entry, uint32_t timeout_us);
 void simd_prog_abort(void);                             /* stops after the current instruction */
 void simd_prog_result(simd_prog_result_t *r);           /* status of the last program  */
 const char *simd_exc_name(uint32_t cause);

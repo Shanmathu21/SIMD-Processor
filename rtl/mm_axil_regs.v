@@ -25,7 +25,8 @@
 //  0x40    CYCLES        R       clock cycles of the last multiply
 //  0x44    INFO          R       {8'h4D, N, DEPTH[15:0]}
 //  0x48    LOAD_B_COUNT  R       rows received by the B loader since LOAD_B_ADDR was written
-//  0x4C    HWCFG         R       {CLK_MHZ[15:0], 8'd2 (version), 8'd0}
+//  0x4C    HWCFG         R       {CLK_MHZ[15:0], 8'd2 (version), 8'd4 (minor: v2.4)}
+//                                (minor 0 = v2 / v2.2, 4 = MOV + PROG_ENTRY present)
 //  ---- v2.2: program mode (see mm_prog_ctrl.v for the instruction set)
 //  0x50    PROG_CTRL     W       bit0 RUN program from address 0, bit1 ABORT
 //  0x54    PROG_STATUS   R       bit0 RUNNING, bit1 DONE, bit2 FAULT, bit3 SAT
@@ -33,6 +34,7 @@
 //  0x5C    EXC_CAUSE     R       0 none, 1 illegal, 2 operand, 3 size, 4 PC, 5 abort
 //  0x60    EXC_PC        R       address of the faulting instruction
 //  0x64    IMEM_DEPTH    R       number of instruction words (0 on v2 = no program mode)
+//  0x68    PROG_ENTRY    RW      first instruction executed by RUN (v2.4, reset 0)
 //  0x400 + 4*i  IMEM[i]  RW      instruction memory (writes ignored while a program runs)
 //
 // v2: one DMA + one loader per matrix (A on HP0, B on HP2), so A and B load
@@ -106,6 +108,7 @@ module mm_axil_regs #(
     // ---------------- to / from prog_ctrl (v2.2)
     output reg                            prog_run,
     output reg                            prog_abort,
+    output wire [7:0]                     prog_entry,
     output reg                            imem_we,
     output reg  [7:0]                     imem_waddr,
     output reg  [31:0]                    imem_wdata,
@@ -148,6 +151,8 @@ module mm_axil_regs #(
     assign load_b_addr = r_lbaddr[AB-1:0];
     assign unload_addr = r_uaddr[AB-1:0];
     assign unload_rows = r_urows[15:0];
+    reg  [7:0]  r_entry;
+    assign prog_entry  = r_entry;
     assign irq         = irq_en & irq_pend;
 
     // ---------------------------------------------------------- config check
@@ -199,6 +204,7 @@ module mm_axil_regs #(
             r_lbaddr <= 0;  r_laddr <= 0;  r_uaddr <= 0;  r_urows <= 0;
             r_cycles <= 0;  r_done <= 1'b0;  r_err <= 1'b0;
             irq_en <= 1'b0;  irq_pend <= 1'b0;  cfg_settle <= 2'd3;
+            r_entry <= 8'd0;
         end else begin
             start <= 1'b0;  load_a_arm <= 1'b0;  load_b_arm <= 1'b0;  unload_go <= 1'b0;
             prog_run <= 1'b0;  prog_abort <= 1'b0;  imem_we <= 1'b0;
@@ -259,6 +265,7 @@ module mm_axil_regs #(
                         end
                         if (s_axi_wdata[1]) prog_abort <= 1'b1;
                     end
+                    6'h1A: r_entry <= s_axi_wdata[7:0];             // PROG_ENTRY
                     default: ;
                 endcase
             end else if (s_axi_bvalid && s_axi_bready) begin
@@ -312,12 +319,13 @@ module mm_axil_regs #(
                     6'h10: s_axi_rdata <= r_cycles;
                     6'h11: s_axi_rdata <= {8'h4D, INFO_N, INFO_D};
                     6'h12: s_axi_rdata <= {16'd0, rows_b};
-                    6'h13: s_axi_rdata <= {CFG_MHZ, 8'd2, 8'd0};
+                    6'h13: s_axi_rdata <= {CFG_MHZ, 8'd2, 8'd4};       // v2.4
                     6'h15: s_axi_rdata <= {28'd0, prog_sat, prog_fault, prog_done, prog_running};
                     6'h16: s_axi_rdata <= {24'd0, prog_pc};
                     6'h17: s_axi_rdata <= {28'd0, exc_cause};
                     6'h18: s_axi_rdata <= {24'd0, exc_pc};
                     6'h19: s_axi_rdata <= IDEPTH_W;
+                    6'h1A: s_axi_rdata <= {24'd0, r_entry};
                     default: s_axi_rdata <= 32'd0;
                 endcase
             end else begin

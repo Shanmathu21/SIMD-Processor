@@ -1,5 +1,5 @@
 /* ==========================================================================
- * simd_isa.h - instruction encoding for program mode (v2.2)
+ * simd_isa.h - instruction encoding for program mode (v2.2, MOV in v2.4)
  *              matches rtl/mm_prog_ctrl.v
  *
  *   31    28 27    24 23      16 15       8 7        0
@@ -12,9 +12,11 @@
  *     static const uint32_t prog[] = {
  *         I_CFG(16, 16, 16),
  *         I_MMUL(F_Q15, 0, 0, 0),        // C row 0 = A row 0 * B row 0
+ *         I_MOV(MEM_B, 256, MEM_C, 0, 32),   // v2.4: B rows 256.. <- C rows 0..31
+ *         I_MMUL(F_Q15, 64, 0, 256),     // uses the first result, no DMA
  *         I_END()
  *     };
- * Rows passed to I_MMUL must be multiples of 8.
+ * Rows passed to I_MMUL / I_MOV (and the MOV row count) must be multiples of 8.
  * ========================================================================== */
 #ifndef SIMD_ISA_H
 #define SIMD_ISA_H
@@ -26,7 +28,7 @@
 #define OP_END      0x1u    /* stop, interrupt                             */
 #define OP_CFG      0x2u    /* M = RD, N = RS1, K = RS2                    */
 #define OP_SETS     0x3u    /* reserved (v2.5)                             */
-#define OP_MOV      0x4u    /* reserved (v2.4)                             */
+#define OP_MOV      0x4u    /* RD <- RS1, RS2 slots of 8 rows   (v2.4)     */
 #define OP_VADD     0x5u    /* reserved (v2.5)                             */
 #define OP_VSUB     0x6u    /* reserved (v2.5)                             */
 #define OP_VMUL     0x7u    /* reserved (v2.5)                             */
@@ -53,8 +55,10 @@
 /* ---------------------------------------------------------------- exception causes (EXC_CAUSE) */
 #define EXC_NONE    0u
 #define EXC_ILLEGAL 1u      /* TRAP or opcode not implemented              */
-#define EXC_OPERAND 2u      /* wrong memory in an operand / reserved flags */
-#define EXC_SIZE    3u      /* bad M/N/K or a matrix does not fit          */
+#define EXC_OPERAND 2u      /* wrong memory in an operand / reserved flags,
+                               MOV with source = destination or scalar mem */
+#define EXC_SIZE    3u      /* bad M/N/K or a matrix does not fit,
+                               MOV of 0 slots or past the end of a memory  */
 #define EXC_PC      4u      /* ran past the last instruction without END   */
 #define EXC_ABORT   5u      /* PROG_CTRL.ABORT                             */
 
@@ -70,5 +74,9 @@
 #define I_CFG(m, n, k)             SIMD_ENC(OP_CFG, 0, (m), (n), (k))
 #define I_MMUL(fl, c_row, a_row, b_row) \
     SIMD_ENC(OP_MMUL, (fl), SIMD_OPND(MEM_C, c_row), SIMD_OPND(MEM_A, a_row), SIMD_OPND(MEM_B, b_row))
+/* v2.4: copy 'rows' rows (multiple of 8, at most 512) inside the PL,
+ * any memory to any other memory (MEM_A, MEM_B, MEM_C), one row per clock */
+#define I_MOV(dst_mem, dst_row, src_mem, src_row, rows) \
+    SIMD_ENC(OP_MOV, 0, SIMD_OPND(dst_mem, dst_row), SIMD_OPND(src_mem, src_row), (uint32_t)(rows) >> 3)
 
 #endif

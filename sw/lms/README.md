@@ -12,6 +12,7 @@ Python model are unchanged from v1, so results are bit-identical.
 | `gen_lms_data.py` | Python: makes RF test data (or takes yours) → `lms_data.h`, plus a bit-exact model |
 | `lms_data.h` | generated data: sizes, Q15 samples `x`, `d`, true channel `h`, expected weights |
 | `lms_test.c` | Vitis program: runs LMS on the accelerator, checks it, prints MSE and timing |
+| `lms_prog.c` | **v2.4**: the same LMS as one program per block (`MOV` keeps r, g, w inside the PL), compared with the v2 flow; needs the v2.4 bitstream and `../simd_drv.c/.h`, `../simd_isa.h` |
 | `../mm_accel.h` | register map (shared with the other programs) |
 
 ## How LMS maps onto matrix multiplies

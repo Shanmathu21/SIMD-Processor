@@ -55,6 +55,7 @@
 #define MM_EXC_CAUSE       0x5Cu   /* EXC_* in simd_isa.h                   */
 #define MM_EXC_PC          0x60u
 #define MM_IMEM_DEPTH      0x64u   /* words of instruction memory, 0 = v2   */
+#define MM_PROG_ENTRY      0x68u   /* v2.4: first instruction of RUN        */
 #define MM_IMEM            0x400u  /* + 4*i                                 */
 
 #define MM_PS_RUNNING      (1u << 0)
