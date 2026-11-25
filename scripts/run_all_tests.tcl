@@ -3,6 +3,7 @@
 # Run with the project open:   source <root>/scripts/run_all_tests.tcl
 # ============================================================================
 set tbs {
+    tb_mm_transpose_feed
     tb_mm_pe_array
     tb_mm_writeback
     tb_mm_axis_loader

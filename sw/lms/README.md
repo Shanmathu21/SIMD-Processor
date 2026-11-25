@@ -3,6 +3,10 @@
 Adaptive FIR filter (Block LMS) where **every multiply-add runs in the accelerator**.
 The ARM only arranges samples, starts DMA transfers and writes registers.
 
+**v2:** data for Matrix A goes through DMA 0 (HP0) and data for Matrix B through
+DMA 1 (HP2); results come back through DMA 0. The maths, the data file and the
+Python model are unchanged from v1, so results are bit-identical.
+
 | File | Purpose |
 |---|---|
 | `gen_lms_data.py` | Python: makes RF test data (or takes yours) → `lms_data.h`, plus a bit-exact model |
@@ -42,7 +46,8 @@ L = 256 runs as 2 × 128.
      column x (or x,d). From MATLAB: `writematrix([x d], 'my_rf.csv')`.
    - P and L must be multiples of 8. The script picks the sub-block length and refuses
      sizes that do not fit in the BRAMs.
-2. **Vitis:** create a new application on the `mm_system` platform (or reuse one).
+2. **Vitis:** create a new application on a platform made from the **v2**
+   `mm_system.xsa` (the v1 platform has only one DMA).
    In its `src/` put only **`lms_test.c`, `lms_data.h` and `mm_accel.h`**, with no other
    file that has a `main()`. Build.
 3. Serial terminal 115200 baud on the board's *USB Serial Port*, then

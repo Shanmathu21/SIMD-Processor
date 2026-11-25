@@ -3,6 +3,7 @@
 // tb_mm_writeback - unit test of mm_writeback
 //   Q15 mode : round half up, >>15, saturate      raw mode : saturate only
 //   checks BRAM write port (en, we, addr, data), sticky sat flag, clear.
+//   v2: the row reaches BRAM C three clocks after wb_v (3-stage pipeline).
 // ============================================================================
 module tb_mm_writeback;
     localparam int N = 8, DW = 16, AW = 48, QF = 15, DEPTH = 512, AB = 9;
@@ -34,7 +35,7 @@ module tb_mm_writeback;
         return r[DW-1:0];
     endfunction
 
-    // drive one row, check the BRAM write one clock later
+    // drive one row, check the BRAM write three clocks later
     task automatic row(input int addr, input bit q, input longint x [0:N-1], input string name);
         logic signed [DW-1:0] e [0:N-1];
         bit s, any_s = 0;
@@ -47,6 +48,7 @@ module tb_mm_writeback;
             any_s |= s;
         end
         @(negedge clk);  wb_v = 0;
+        repeat (2) @(negedge clk);
         checks++;
         if (c_en !== 1'b1 || c_we !== 1'b1 || c_addr !== addr) begin
             bad++;  $display("    port: en=%b we=%b addr=%0d", c_en, c_we, c_addr);

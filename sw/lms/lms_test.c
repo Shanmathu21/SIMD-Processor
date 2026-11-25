@@ -1,5 +1,7 @@
 /* ==========================================================================
- * lms_test.c - Block-LMS adaptive filter running on the matrix accelerator
+ * lms_test.c - Block-LMS adaptive filter running on the matrix accelerator (v2)
+ *   v2: data for Matrix A goes through DMA 0 (HP0), for Matrix B through
+ *   DMA 1 (HP2); the DMAs are driven through their registers (mm_accel.h).
  *
  * Vitis: put THIS file, ../mm_accel.h and lms_data.h (made by
  * gen_lms_data.py) in the application's src/. Do not add test_8x8.c or
@@ -33,7 +35,6 @@
 #include <stdint.h>
 #include <string.h>
 #include "xparameters.h"
-#include "xaxidma.h"
 #include "xil_cache.h"
 #include "xtime_l.h"
 
@@ -90,7 +91,6 @@ static int16_t g_buf[P * 8]       __attribute__((aligned(64)));
 /* ------------------------------------------------------------ reference (ARM, same integer maths) */
 static int16_t ref_w[P], ref_r[LS], ref_g[P];
 
-static XAxiDma dma;
 static uint32_t hw_cycles, sat_steps, n_mmul;
 
 /* ============================================================ helpers */
@@ -104,37 +104,34 @@ static void fail(const char *what)
 {
     uint32_t st = mm_rd(MM_STATUS);
     printf("\r\nERROR: %s\r\n", what);
-    printf("  STATUS=0x%02lx LOAD_COUNT=%lu CYCLES=%lu  DMA MM2S SR=0x%08lx S2MM SR=0x%08lx\r\n",
-           (unsigned long)st, (unsigned long)mm_rd(MM_LOAD_COUNT), (unsigned long)mm_rd(MM_CYCLES),
-           (unsigned long)XAxiDma_ReadReg(dma.RegBase, XAXIDMA_TX_OFFSET + XAXIDMA_SR_OFFSET),
-           (unsigned long)XAxiDma_ReadReg(dma.RegBase, XAXIDMA_RX_OFFSET + XAXIDMA_SR_OFFSET));
+    printf("  STATUS=0x%02lx LOAD_A/B=%lu/%lu CYCLES=%lu  DMA0 SR=0x%08lx/0x%08lx DMA1 SR=0x%08lx\r\n",
+           (unsigned long)st, (unsigned long)mm_rd(MM_LOAD_A_COUNT), (unsigned long)mm_rd(MM_LOAD_B_COUNT),
+           (unsigned long)mm_rd(MM_CYCLES),
+           (unsigned long)Xil_In32(MM_DMA_A_BASE + DMA_MM2S_SR),
+           (unsigned long)Xil_In32(MM_DMA_A_BASE + DMA_S2MM_SR),
+           (unsigned long)Xil_In32(MM_DMA_B_BASE + DMA_MM2S_SR));
     while (1) ;
 }
 
-/* DDR -> Matrix A (dest 0) or Matrix B (dest 1) BRAM, starting at BRAM row 'row' */
+/* DDR -> Matrix A (dest 0, DMA 0) or Matrix B (dest 1, DMA 1) BRAM, from row 'row' */
 static void dma_load(const int16_t *buf, int rows, int dest, int row)
 {
-    int t = TIMEOUT;
+    uint32_t dma = dest ? MM_DMA_B_BASE : MM_DMA_A_BASE;
     Xil_DCacheFlushRange((UINTPTR)buf, rows * 16);
-    mm_wr(MM_LOAD_DEST, dest);
-    mm_wr(MM_LOAD_ADDR, row);
-    if (XAxiDma_SimpleTransfer(&dma, (UINTPTR)buf, rows * 16, XAXIDMA_DMA_TO_DEVICE) != XST_SUCCESS)
-        fail("DMA MM2S start");
-    while (XAxiDma_Busy(&dma, XAXIDMA_DMA_TO_DEVICE) && --t) ;
-    if (!t || (int)mm_rd(MM_LOAD_COUNT) != rows) fail("DMA MM2S (DDR -> BRAM)");
+    mm_wr(dest ? MM_LOAD_B_ADDR : MM_LOAD_A_ADDR, row);
+    mm_dma_mm2s_start(dma, buf, rows * 16);
+    if (mm_dma_mm2s_wait(dma) || (int)mm_rd(dest ? MM_LOAD_B_COUNT : MM_LOAD_A_COUNT) != rows)
+        fail("DMA MM2S (DDR -> BRAM)");
 }
 
-/* Matrix C BRAM rows [row, row+rows) -> DDR */
+/* Matrix C BRAM rows [row, row+rows) -> DDR (DMA 0 S2MM) */
 static void dma_unload(int16_t *buf, int rows, int row)
 {
-    int t = TIMEOUT;
     Xil_DCacheFlushRange((UINTPTR)buf, rows * 16);
-    if (XAxiDma_SimpleTransfer(&dma, (UINTPTR)buf, rows * 16, XAXIDMA_DEVICE_TO_DMA) != XST_SUCCESS)
-        fail("DMA S2MM start");
+    mm_dma_s2mm_start(MM_DMA_A_BASE, buf, rows * 16);
     mm_wr(MM_UNLOAD_ADDR, row);
     mm_wr(MM_UNLOAD_ROWS, rows);
-    while (XAxiDma_Busy(&dma, XAXIDMA_DEVICE_TO_DMA) && --t) ;
-    if (!t) fail("DMA S2MM (BRAM -> DDR)");
+    if (mm_dma_s2mm_wait(MM_DMA_A_BASE)) fail("DMA S2MM (BRAM -> DDR)");
     Xil_DCacheInvalidateRange((UINTPTR)buf, rows * 16);
 }
 
@@ -256,7 +253,6 @@ static double db(double v)
 
 int main(void)
 {
-    XAxiDma_Config *cfg;
     XTime t0, t1, hw_t = 0, arm_t = 0;
     static int64_t g_sum[P];
     int bad_blocks = 0;
@@ -270,14 +266,7 @@ int main(void)
                (unsigned long)mm_rd(MM_INFO));
         return 1;
     }
-#ifdef XPAR_AXIDMA_0_DEVICE_ID
-    cfg = XAxiDma_LookupConfig(XPAR_AXIDMA_0_DEVICE_ID);
-#else
-    cfg = XAxiDma_LookupConfig(XPAR_AXI_DMA_0_BASEADDR);
-#endif
-    if (!cfg || XAxiDma_CfgInitialize(&dma, cfg) != XST_SUCCESS) { printf("ERROR: DMA init\r\n"); return 1; }
-    XAxiDma_IntrDisable(&dma, XAXIDMA_IRQ_ALL_MASK, XAXIDMA_DMA_TO_DEVICE);
-    XAxiDma_IntrDisable(&dma, XAXIDMA_IRQ_ALL_MASK, XAXIDMA_DEVICE_TO_DMA);
+    if (mm_dma_init(MM_DMA_A_BASE, 1) || mm_dma_init(MM_DMA_B_BASE, 0)) { printf("ERROR: DMA init\r\n"); return 1; }
 
     init_constants();
 
@@ -315,8 +304,9 @@ int main(void)
     printf("\r\nhardware vs ARM reference : %s (%d of %d blocks differ)\r\n",
            bad_blocks ? "FAIL" : "PASS", bad_blocks, NB);
     printf("hardware vs Python model  : %s\r\n", py_ok ? "PASS (bit-exact)" : "FAIL");
-    printf("accelerator multiplies    : %lu, PE-array cycles %lu (%.1f us at 100 MHz)\r\n",
-           (unsigned long)n_mmul, (unsigned long)hw_cycles, hw_cycles / 100.0);
+    printf("accelerator multiplies    : %lu, PE-array cycles %lu (%.1f us at %lu MHz)\r\n",
+           (unsigned long)n_mmul, (unsigned long)hw_cycles, (double)hw_cycles / mm_clk_mhz(),
+           (unsigned long)mm_clk_mhz());
     printf("multiplies that saturated : %lu\r\n", (unsigned long)sat_steps);
     printf("time, hardware (incl. DMA): %.1f us  (%.2f us per block)\r\n",
            1e6 * (double)hw_t / COUNTS_PER_SECOND, 1e6 * (double)hw_t / COUNTS_PER_SECOND / NB);

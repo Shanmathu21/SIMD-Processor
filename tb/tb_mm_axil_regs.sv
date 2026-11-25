@@ -2,7 +2,7 @@
 // ============================================================================
 // tb_mm_axil_regs - unit test of the AXI-Lite register block
 //   INFO / reset values, read-back of every RW register, output ports,
-//   LOAD_ADDR -> load_arm pulse, UNLOAD_ROWS -> unload_go pulse,
+//   LOAD_A/B_ADDR -> load_a/b_arm pulses, UNLOAD_ROWS -> unload_go pulse,
 //   START -> one start pulse, DONE + IRQ + W1C clear, CYCLES,
 //   START ignored while busy, invalid configurations -> ERR + IRQ.
 // ============================================================================
@@ -10,9 +10,10 @@ module tb_mm_axil_regs;
     localparam int N = 8, DEPTH = 512, AB = 9;
     localparam logic [11:0] CTRL = 12'h00, STATUS = 12'h04, IRQ_EN = 12'h08, IRQ_STAT = 12'h0C,
                             DIM_M = 12'h10, DIM_N = 12'h14, DIM_K = 12'h18, A_BASE = 12'h1C,
-                            B_BASE = 12'h20, C_BASE = 12'h24, OPTIONS = 12'h28, LOAD_DEST = 12'h2C,
-                            LOAD_ADDR = 12'h30, LOAD_COUNT = 12'h34, UNLOAD_ADDR = 12'h38,
-                            UNLOAD_ROWS = 12'h3C, CYCLES = 12'h40, INFO = 12'h44;
+                            B_BASE = 12'h20, C_BASE = 12'h24, OPTIONS = 12'h28, LOAD_B_ADDR = 12'h2C,
+                            LOAD_A_ADDR = 12'h30, LOAD_A_COUNT = 12'h34, UNLOAD_ADDR = 12'h38,
+                            UNLOAD_ROWS = 12'h3C, CYCLES = 12'h40, INFO = 12'h44,
+                            LOAD_B_COUNT = 12'h48, HWCFG = 12'h4C;
 
     logic clk = 1'b0, aresetn = 1'b0;
     always #5 clk = ~clk;
@@ -24,10 +25,10 @@ module tb_mm_axil_regs;
 
     // datapath side
     logic busy = 0, done = 0, sat = 0, unload_busy = 0;
-    logic [15:0] rows_loaded = 16'd37;
-    wire  start, ta, qshift, load_arm, load_dest, unload_go, irq;
+    logic [15:0] rows_a = 16'd37, rows_b = 16'd19;
+    wire  start, ta, qshift, load_a_arm, load_b_arm, unload_go, irq;
     wire  [7:0] dim_m, dim_n, dim_k;
-    wire  [AB-1:0] a_base, b_base, c_base, load_addr, unload_addr;
+    wire  [AB-1:0] a_base, b_base, c_base, load_a_addr, load_b_addr, unload_addr;
     wire  [15:0] unload_rows;
 
     axil_master_bfm #(.AW(12)) bfm (
@@ -36,7 +37,7 @@ module tb_mm_axil_regs;
         .bvalid(bvalid), .bready(bready), .araddr(araddr), .arprot(arprot), .arvalid(arvalid),
         .arready(arready), .rdata(rdata), .rresp(rresp), .rvalid(rvalid), .rready(rready));
 
-    mm_axil_regs #(.N(N), .DEPTH(DEPTH)) dut (
+    mm_axil_regs #(.N(N), .DEPTH(DEPTH), .CLK_MHZ(125)) dut (
         .aclk(clk), .aresetn(aresetn),
         .s_axi_awaddr(awaddr), .s_axi_awprot(awprot), .s_axi_awvalid(awvalid), .s_axi_awready(awready),
         .s_axi_wdata(wdata), .s_axi_wstrb(wstrb), .s_axi_wvalid(wvalid), .s_axi_wready(wready),
@@ -46,15 +47,17 @@ module tb_mm_axil_regs;
         .start(start), .dim_m(dim_m), .dim_n(dim_n), .dim_k(dim_k),
         .a_base(a_base), .b_base(b_base), .c_base(c_base), .ta(ta), .qshift(qshift),
         .busy(busy), .done(done), .sat(sat),
-        .load_arm(load_arm), .load_addr(load_addr), .load_dest(load_dest), .rows_loaded(rows_loaded),
+        .load_a_arm(load_a_arm), .load_a_addr(load_a_addr), .rows_a(rows_a),
+        .load_b_arm(load_b_arm), .load_b_addr(load_b_addr), .rows_b(rows_b),
         .unload_go(unload_go), .unload_addr(unload_addr), .unload_rows(unload_rows),
         .unload_busy(unload_busy), .irq(irq));
 
     // pulse counters
-    int n_start = 0, n_arm = 0, n_go = 0;
+    int n_start = 0, n_arm = 0, n_armb = 0, n_go = 0;
     always @(posedge clk) begin
         if (start)     n_start <= n_start + 1;
-        if (load_arm)  n_arm   <= n_arm + 1;
+        if (load_a_arm) n_arm  <= n_arm + 1;
+        if (load_b_arm) n_armb <= n_armb + 1;
         if (unload_go) n_go    <= n_go + 1;
     end
 
@@ -96,26 +99,35 @@ module tb_mm_axil_regs;
         aresetn = 1;
 
         rd_chk("INFO",                    INFO,    32'h4D08_0200);
+        rd_chk("HWCFG (125 MHz, version 2)", HWCFG, 32'h007D_0200);
         rd_chk("reset DIM_M",             DIM_M,   32'd8);
         rd_chk("reset OPTIONS (Q15 on)",  OPTIONS, 32'd1);
 
         // ---- read-back and output ports
         set_cfg(16, 24, 32, 10, 20, 30);
-        bfm.write(OPTIONS, 3);  bfm.write(LOAD_DEST, 1);  bfm.write(UNLOAD_ADDR, 7);
+        bfm.write(OPTIONS, 3);  bfm.write(UNLOAD_ADDR, 7);
         rd_chk("DIM_M",  DIM_M,  16);   rd_chk("DIM_N",  DIM_N,  24);   rd_chk("DIM_K",  DIM_K, 32);
         rd_chk("A_BASE", A_BASE, 10);   rd_chk("B_BASE", B_BASE, 20);   rd_chk("C_BASE", C_BASE, 30);
-        rd_chk("OPTIONS", OPTIONS, 3);  rd_chk("LOAD_DEST", LOAD_DEST, 1);
+        rd_chk("OPTIONS", OPTIONS, 3);
         rd_chk("UNLOAD_ADDR", UNLOAD_ADDR, 7);
         chk("ports dim_m/n/k", {8'd0, dim_m, dim_n, dim_k}, {8'd0, 8'd16, 8'd24, 8'd32});
         chk("ports a/b/c_base", {a_base, b_base, c_base}, {9'd10, 9'd20, 9'd30});
-        chk("ports ta, qshift, load_dest", {ta, qshift, load_dest}, 3'b111);
-        rd_chk("LOAD_COUNT mirrors rows_loaded", LOAD_COUNT, 37);
+        chk("ports ta, qshift", {ta, qshift}, 2'b11);
+        rd_chk("LOAD_A_COUNT mirrors rows_a", LOAD_A_COUNT, 37);
+        rd_chk("LOAD_B_COUNT mirrors rows_b", LOAD_B_COUNT, 19);
 
         // ---- loader / unloader pulses
-        bfm.write(LOAD_ADDR, 123);
+        bfm.write(LOAD_A_ADDR, 123);
         repeat (2) @(negedge clk);
-        chk("LOAD_ADDR -> 1 load_arm pulse", n_arm, 1);
-        chk("load_addr port", load_addr, 123);
+        chk("LOAD_A_ADDR -> 1 load_a_arm pulse", n_arm, 1);
+        chk("load_a_addr port", load_a_addr, 123);
+        chk("no load_b_arm pulse", n_armb, 0);
+        bfm.write(LOAD_B_ADDR, 300);
+        repeat (2) @(negedge clk);
+        chk("LOAD_B_ADDR -> 1 load_b_arm pulse", n_armb, 1);
+        chk("load_b_addr port", load_b_addr, 300);
+        rd_chk("LOAD_B_ADDR read-back", LOAD_B_ADDR, 300);
+        chk("load_a_arm still 1 pulse", n_arm, 1);
         bfm.write(UNLOAD_ROWS, 64);
         repeat (2) @(negedge clk);
         chk("UNLOAD_ROWS -> 1 unload_go pulse", n_go, 1);

@@ -1,5 +1,7 @@
 /* ==========================================================================
- * test_8x8.c - manual check of the matrix-multiply accelerator (8x8)
+ * test_8x8.c - manual check of the matrix-multiply accelerator (8x8), v2
+ *   v2: A is loaded by DMA 0 (HP0) and B by DMA 1 (HP2); the DMAs are driven
+ *   through their registers (mm_accel.h), so any Vitis BSP works.
  *
  * Use in Vitis 2020.1: empty application, put THIS file and mm_accel.h in
  * src/ (do not also add main.c - only one main() is allowed).
@@ -15,7 +17,6 @@
 #include <stdio.h>
 #include <stdint.h>
 #include "xparameters.h"
-#include "xaxidma.h"
 #include "xil_cache.h"
 
 /* ctrl_regs base address: taken from xparameters.h if present, otherwise
@@ -38,7 +39,6 @@ static int16_t A[SZ * SZ] __attribute__((aligned(64)));
 static int16_t B[SZ * SZ] __attribute__((aligned(64)));
 static int16_t C[SZ * SZ] __attribute__((aligned(64)));
 static int16_t Cref[SZ * SZ];
-static XAxiDma dma;
 
 static int16_t sat16(int64_t x)
 {
@@ -62,29 +62,28 @@ static void dump_regs(void)
            (unsigned long)st, (unsigned long)(st & 1), (unsigned long)((st >> 1) & 1),
            (unsigned long)((st >> 2) & 1), (unsigned long)((st >> 3) & 1),
            (unsigned long)((st >> 4) & 1));
-    printf("    LOAD_COUNT=%lu  CYCLES=%lu\r\n",
-           (unsigned long)mm_rd(MM_LOAD_COUNT), (unsigned long)mm_rd(MM_CYCLES));
-    printf("    DMA MM2S status=0x%08lx  S2MM status=0x%08lx\r\n",
-           (unsigned long)XAxiDma_ReadReg(dma.RegBase, XAXIDMA_TX_OFFSET + XAXIDMA_SR_OFFSET),
-           (unsigned long)XAxiDma_ReadReg(dma.RegBase, XAXIDMA_RX_OFFSET + XAXIDMA_SR_OFFSET));
+    printf("    LOAD_A_COUNT=%lu  LOAD_B_COUNT=%lu  CYCLES=%lu\r\n",
+           (unsigned long)mm_rd(MM_LOAD_A_COUNT), (unsigned long)mm_rd(MM_LOAD_B_COUNT),
+           (unsigned long)mm_rd(MM_CYCLES));
+    printf("    DMA0 MM2S SR=0x%08lx  DMA0 S2MM SR=0x%08lx  DMA1 MM2S SR=0x%08lx\r\n",
+           (unsigned long)Xil_In32(MM_DMA_A_BASE + DMA_MM2S_SR),
+           (unsigned long)Xil_In32(MM_DMA_A_BASE + DMA_S2MM_SR),
+           (unsigned long)Xil_In32(MM_DMA_B_BASE + DMA_MM2S_SR));
 }
 
-/* DDR -> Matrix A BRAM (dest 0) or Matrix B BRAM (dest 1), BRAM row 0 */
+/* DDR -> Matrix A BRAM (dest 0, DMA 0) or Matrix B BRAM (dest 1, DMA 1), BRAM row 0 */
 static int dma_to_bram(int16_t *buf, int dest)
 {
-    int t = TIMEOUT;
+    uint32_t dma = dest ? MM_DMA_B_BASE : MM_DMA_A_BASE;
+    uint32_t cnt;
     Xil_DCacheFlushRange((UINTPTR)buf, BYTES);           /* DDR must hold the data */
-    mm_wr(MM_LOAD_DEST, dest);
-    mm_wr(MM_LOAD_ADDR, 0);                              /* re-arms stream_loader  */
-    if (XAxiDma_SimpleTransfer(&dma, (UINTPTR)buf, BYTES, XAXIDMA_DMA_TO_DEVICE) != XST_SUCCESS) {
-        printf("    DMA MM2S could not start\r\n");
-        return -1;
-    }
-    while (XAxiDma_Busy(&dma, XAXIDMA_DMA_TO_DEVICE) && --t) ;
-    if (t == 0) { printf("    DMA MM2S timeout\r\n"); dump_regs(); return -1; }
-    printf("    DMA %c -> BRAM done, LOAD_COUNT = %lu rows (expect %d)\r\n",
-           dest ? 'B' : 'A', (unsigned long)mm_rd(MM_LOAD_COUNT), SZ);
-    return (mm_rd(MM_LOAD_COUNT) == SZ) ? 0 : -1;
+    mm_wr(dest ? MM_LOAD_B_ADDR : MM_LOAD_A_ADDR, 0);    /* re-arms that loader    */
+    mm_dma_mm2s_start(dma, buf, BYTES);
+    if (mm_dma_mm2s_wait(dma)) { printf("    DMA %d MM2S error / timeout\r\n", dest); dump_regs(); return -1; }
+    cnt = mm_rd(dest ? MM_LOAD_B_COUNT : MM_LOAD_A_COUNT);
+    printf("    DMA %d: %c -> BRAM done, rows = %lu (expect %d)\r\n",
+           dest, dest ? 'B' : 'A', (unsigned long)cnt, SZ);
+    return (cnt == SZ) ? 0 : -1;
 }
 
 /* configure, START, wait for DONE; returns STATUS (or 0xFFFFFFFF on timeout) */
@@ -106,22 +105,17 @@ static uint32_t run_accel(uint32_t dim_m, uint32_t options)
     return st;
 }
 
-/* Matrix C BRAM row 0.. -> DDR buffer C */
+/* Matrix C BRAM row 0.. -> DDR buffer C (DMA 0 S2MM) */
 static int bram_to_ddr(void)
 {
-    int t = TIMEOUT;
     for (int i = 0; i < SZ * SZ; i++) C[i] = 0x7777;     /* marker: shows if nothing arrives */
     Xil_DCacheFlushRange((UINTPTR)C, BYTES);
-    if (XAxiDma_SimpleTransfer(&dma, (UINTPTR)C, BYTES, XAXIDMA_DEVICE_TO_DMA) != XST_SUCCESS) {
-        printf("    DMA S2MM could not start\r\n");
-        return -1;
-    }
+    mm_dma_s2mm_start(MM_DMA_A_BASE, C, BYTES);          /* arm the DMA first      */
     mm_wr(MM_UNLOAD_ADDR, 0);
     mm_wr(MM_UNLOAD_ROWS, SZ);                           /* starts the C stream    */
-    while (XAxiDma_Busy(&dma, XAXIDMA_DEVICE_TO_DMA) && --t) ;
-    if (t == 0) { printf("    DMA S2MM timeout\r\n"); dump_regs(); return -1; }
+    if (mm_dma_s2mm_wait(MM_DMA_A_BASE)) { printf("    DMA S2MM error / timeout\r\n"); dump_regs(); return -1; }
     Xil_DCacheInvalidateRange((UINTPTR)C, BYTES);        /* read what the DMA wrote */
-    printf("    DMA BRAM -> C done\r\n");
+    printf("    DMA 0: BRAM -> C done\r\n");
     return 0;
 }
 
@@ -168,11 +162,10 @@ static int run_test(const char *title, int q15)
 
 int main(void)
 {
-    XAxiDma_Config *cfg;
     uint32_t info, st;
-    int pass = 0, total = 0, t;
+    int pass = 0, total = 0;
 
-    printf("\r\n===== matrix accelerator manual test (8x8) =====\r\n");
+    printf("\r\n===== matrix accelerator manual test (8x8), v2 =====\r\n");
     printf("ctrl_regs base address: 0x%08lx\r\n", (unsigned long)MM_BASE);
     info = mm_rd(MM_INFO);
     printf("INFO register = 0x%08lx (expect 0x4d080200)\r\n", (unsigned long)info);
@@ -182,19 +175,10 @@ int main(void)
         return 1;
     }
 
-#ifdef XPAR_AXIDMA_0_DEVICE_ID
-    cfg = XAxiDma_LookupConfig(XPAR_AXIDMA_0_DEVICE_ID);
-#else
-    cfg = XAxiDma_LookupConfig(XPAR_AXI_DMA_0_BASEADDR);
-#endif
-    if (!cfg || XAxiDma_CfgInitialize(&dma, cfg) != XST_SUCCESS) { printf("ERROR: DMA init\r\n"); return 1; }
-    if (XAxiDma_HasSg(&dma)) { printf("ERROR: DMA built in SG mode\r\n"); return 1; }
-    XAxiDma_Reset(&dma);
-    t = TIMEOUT;
-    while (!XAxiDma_ResetIsDone(&dma) && --t) ;
-    XAxiDma_IntrDisable(&dma, XAXIDMA_IRQ_ALL_MASK, XAXIDMA_DMA_TO_DEVICE);
-    XAxiDma_IntrDisable(&dma, XAXIDMA_IRQ_ALL_MASK, XAXIDMA_DEVICE_TO_DMA);
-    printf("DMA ready. Buffers in DDR: A @ 0x%08lx  B @ 0x%08lx  C @ 0x%08lx\r\n",
+    printf("PL clock %lu MHz, hardware version %lu\r\n",
+           (unsigned long)mm_clk_mhz(), (unsigned long)((mm_rd(MM_HWCFG) >> 8) & 0xFF));
+    if (mm_dma_init(MM_DMA_A_BASE, 1) || mm_dma_init(MM_DMA_B_BASE, 0)) { printf("ERROR: DMA init\r\n"); return 1; }
+    printf("DMAs ready. Buffers in DDR: A @ 0x%08lx  B @ 0x%08lx  C @ 0x%08lx\r\n",
            (unsigned long)(UINTPTR)A, (unsigned long)(UINTPTR)B, (unsigned long)(UINTPTR)C);
 
     /* ---------------- TEST 1: C = A * I = A */

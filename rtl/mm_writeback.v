@@ -2,10 +2,13 @@
 // ============================================================================
 // mm_writeback - write-back stage                   (block "Write-back")
 //
-// One row of N 48-bit accumulators arrives per clock (wb_v). Each lane:
+// One row of N 48-bit results arrives per clock (wb_v). Each lane:
 //   qshift = 1 : y = sat16( (x + 2^(QF-1)) >>> QF )   Q15 result, rounded
 //   qshift = 0 : y = sat16( x )                       plain integer result
-// The 16-bit row is written to the Matrix C BRAM (port A) one clock later.
+// v2: three pipeline stages so the path fits a 125 MHz clock:
+//   s1 register the row (it comes from the PE array's row multiplexer)
+//   s2 round and shift          s3 saturate -> BRAM C write registers
+// The row is written to Matrix C BRAM (port A) three clocks after wb_v.
 // sat is a sticky flag (cleared by start) set when any lane saturates.
 // ============================================================================
 module mm_writeback #(
@@ -51,16 +54,28 @@ module mm_writeback #(
     localparam signed [AW-1:0] HALF = {{(AW-QF){1'b0}}, 1'b1, {(QF-1){1'b0}}};
     localparam signed [DW-1:0] MAXO = {1'b0, {(DW-1){1'b1}}};
     localparam signed [DW-1:0] MINO = {1'b1, {(DW-1){1'b0}}};
+    localparam AB = $clog2(DEPTH);
 
+    // ---------------- s1: register the incoming row
+    reg  [N*AW-1:0] row1;
+    reg             v1;
+    reg  [AB-1:0]   a1;
+    // ---------------- s2: rounded / shifted lanes
+    reg  [N*AW-1:0] row2;
+    reg             v2;
+    reg  [AB-1:0]   a2;
+
+    wire [N*AW-1:0] r_row;
     wire [N*DW-1:0] y_row;
     wire [N-1:0]    s_row;
 
     genvar g;
     generate
         for (g = 0; g < N; g = g + 1) begin : g_lane
-            wire signed [AW-1:0] x   = row_acc[g*AW +: AW];
+            wire signed [AW-1:0] x   = row1[g*AW +: AW];
             wire signed [AW-1:0] rnd = x + HALF;
-            wire signed [AW-1:0] r   = qshift ? (rnd >>> QF) : x;
+            assign r_row[g*AW +: AW] = qshift ? (rnd >>> QF) : x;
+            wire signed [AW-1:0] r   = row2[g*AW +: AW];
             wire hi = (r > MAXV);
             wire lo = (r < MINV);
             assign s_row[g]          = hi | lo;
@@ -72,18 +87,23 @@ module mm_writeback #(
     assign bram_c_rst = 1'b0;
 
     always @(posedge aclk) begin
+        row1 <= row_acc;  a1 <= wb_addr;
+        row2 <= r_row;    a2 <= a1;
         if (rst) begin
+            v1 <= 1'b0;  v2 <= 1'b0;
             bram_c_en <= 1'b0;  bram_c_we <= 1'b0;  sat <= 1'b0;
             bram_c_addr <= 0;   bram_c_wrdata <= 0;
         end else begin
-            bram_c_en <= wb_v;
-            bram_c_we <= wb_v;
-            if (wb_v) begin
-                bram_c_addr   <= wb_addr;
+            v1 <= wb_v;
+            v2 <= v1;
+            bram_c_en <= v2;
+            bram_c_we <= v2;
+            if (v2) begin
+                bram_c_addr   <= a2;
                 bram_c_wrdata <= y_row;
             end
-            if (start)                  sat <= 1'b0;
-            else if (wb_v && (|s_row))  sat <= 1'b1;
+            if (start)               sat <= 1'b0;
+            else if (v2 && (|s_row)) sat <= 1'b1;
         end
     end
 endmodule
