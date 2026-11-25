@@ -16,7 +16,7 @@ but rebuilt for speed and simplicity.
 
 v1 (Cannon dataflow, one DMA, 100 MHz), tested on the board, is kept as the Git tag [`v1`](../../tree/v1).
 
-> **Status:** **v2** passes every simulation testbench, meets timing at 125 MHz and passes every test on the board (see Board results); its hardware is in [`hw/mm_system.xsa`](hw/mm_system.xsa) (bitstream included, original Zybo). On branch `dev`: **v2.1** (interrupt-driven driver, software only) and **v2.2** (program mode: instruction memory, decoder, exceptions) are written but **not yet simulated or built**. Run `scripts/run_all_tests.tcl` and the board tests `sw/test_irq.c` / `sw/test_prog.c` before relying on them.
+> **Status:** **v2.2** (program mode) and **v2.1** (interrupt driver) on top of **v2** all pass every simulation testbench, meet timing at 125 MHz and pass every test on the board (see Board results). The hardware is in [`hw/mm_system.xsa`](hw/mm_system.xsa) (v2.2, bitstream included, original Zybo); register-mode programs written for v2 run on it unchanged.
 
 ## Data path
 
@@ -114,7 +114,7 @@ All programs drive the two DMAs through their registers (small helpers in
 Use one `.c` file with a `main()` per Vitis application. Build with **-O2** for
 fair ARM timings (the Debug default -O0 makes the ARM about 7× slower).
 
-## Program mode (v2.2, branch `dev`)
+## Program mode (v2.2)
 
 The ARM writes a program into the instruction memory and starts it once;
 `prog_ctrl` fetches, decodes and runs it and raises **one** interrupt at
@@ -179,9 +179,9 @@ platform does not fit), an empty application, and add one test program and
 | `tb_mm_writeback`: rounding, saturation, 3-stage latency | 44 | PASS |
 | `tb_mm_axis_loader`: two loaders in parallel, random gaps | 149 | PASS |
 | `tb_mm_axis_unloader`: back-pressure | 237 | PASS |
-| `tb_mm_axil_regs`: new load registers, HWCFG, refused sizes | 43 | PASS |
+| `tb_mm_axil_regs`: load registers, HWCFG, program-mode registers, refused sizes | 63 | PASS |
 | `tb_mm_accel_system`: 8³ to 64³, non-square, TA, pong half, saturation, **ping/pong overlap** | 9,199 | PASS |
-| `tb_mm_prog_system` (v2.2): programs, 3 MMULs / one IRQ, all exceptions, ABORT, register mode after programs | — | not yet run |
+| `tb_mm_prog_system` (v2.2): programs, 3 MMULs / one IRQ, all exceptions, ABORT, register mode after programs | 5,515 | PASS |
 
 Cycle counts from the system test:
 
@@ -219,22 +219,46 @@ multiplies (the PE array itself needs only 2.4 µs per block). Program mode
 (v2.2) removes the register writes; the on-chip `MOV` from Matrix C back to A/B
 removes the DMA round trips (see Future plan).
 
+### v2.1 and v2.2 on the board (v2.2 bitstream, -O2)
+
+**`sw/test_prog.c` (program mode): 13 passed, 0 failed**
+
+| Test | Result |
+|---|---|
+| `CFG` + `MMUL` + `END`, 16×16×16 Q15 | PASS |
+| 3 `MMUL`s in one program, one interrupt, all bit-exact (358 cycles) | PASS |
+| 64×64×64 as a program, bit-exact vs ARM: **4,134 cycles vs 4,123 in register mode (+11)** | PASS |
+| Exceptions: illegal opcode, zero word (TRAP), size not a multiple of 8, C does not fit, destination in Matrix A, reserved flag, no `END` (PC overflow) | 7 × PASS |
+| ABORT during a 20-multiply program (stops at pc 5 after 4 multiplies) | PASS |
+| 8 × 16×16×16: **program 8.72 µs (1 interrupt) vs register mode 28.73 µs (8 interrupts), 3.3× faster** | PASS |
+| Register mode still works after programs | PASS |
+
+**`sw/test_irq.c` (interrupt driver): 6 passed, 0 failed**
+
+| Test | Result |
+|---|---|
+| 8×8 integer, C = A·I; 64×64×64 Q15 bit-exact vs ARM; bad size refused via interrupt | PASS |
+| 64×64×64: 32.98 µs in the PE array, 35.92 µs from START to the event seen by software: **driver + interrupt overhead 2.94 µs** | PASS |
+| 8 jobs: 239.6 µs/job one after the other, 213.8 µs/job with ARM work overlapped (1.12×), identical results | PASS |
+| Interrupt counts match the work (done 20, load A / load B / unload 18 each) | PASS |
+
 ## Implementation (Vivado 2020.1, xc7z010clg400-1)
 
-| | v1 | **v2** |
-|---|---|---|
-| Clock | 100 MHz | **125 MHz** |
-| Worst setup slack (WNS) | +0.192 ns | **+0.371 ns** |
-| Worst hold slack (WHS) | +0.017 ns | +0.010 ns |
-| Slice LUTs | 11,240 (64%) | **10,442 (59%)** |
-| LUT as memory | 2,377 | **1,174** |
-| Registers | 11,558 (33%) | 17,677 (50%) |
-| BRAM tiles | 17 | 19.5 |
-| DSP48 | 64 (80%) | 64 (80%) |
+| | v1 | **v2** | **v2.2** (+ program mode) |
+|---|---|---|---|
+| Clock | 100 MHz | **125 MHz** | **125 MHz** |
+| Worst setup slack (WNS) | +0.192 ns | **+0.371 ns** | **+0.358 ns** |
+| Worst hold slack (WHS) | +0.017 ns | +0.010 ns | +0.017 ns |
+| Slice LUTs | 11,240 (64%) | **10,442 (59%)** | 10,887 (62%) |
+| LUT as memory | 2,377 | **1,174** | 1,261 (incl. 64-word instruction memory) |
+| Registers | 11,558 (33%) | 17,677 (50%) | 17,867 (51%) |
+| BRAM tiles | 17 | 19.5 | 19.5 |
+| DSP48 | 64 (80%) | 64 (80%) | 64 (80%) |
 
 v2 runs 25% faster and still uses fewer LUTs: removing the per-PE LUTRAM and the
 Cannon shift logic saves more than the second DMA, transpose and shadow
-registers cost (those are mostly flip-flops).
+registers cost (those are mostly flip-flops). Program mode (v2.2) adds only
+about 450 LUTs and 190 registers and keeps the 125 MHz clock.
 
 ## Future plan
 
@@ -246,8 +270,8 @@ simulation and on the board before the next one starts.
 | Step | What | Status | Expected effect |
 |---|---|---|---|
 | v2 | Outer product, 2 DMAs, shadow registers, 125 MHz | ✅ done, tested on the board | 64³ in 59.4 µs, 34× faster than the ARM |
-| v2.1 | Interrupt-driven driver (`simd_drv.c`, `test_irq.c`) | written, needs board test | ARM free while the hardware runs |
-| v2.2 | Program mode: instruction memory, decoder, exceptions; `CFG`, `MMUL`, `END` | written, needs simulation + build + board test | ~6 clocks per instruction instead of ~8 AXI register writes |
+| v2.1 | Interrupt-driven driver (`simd_drv.c`, `test_irq.c`) | ✅ done, tested on the board | 2.94 µs driver + interrupt overhead per multiply; ARM free while the hardware runs |
+| v2.2 | Program mode: instruction memory, decoder, exceptions; `CFG`, `MMUL`, `END` | ✅ done, tested on the board | 11 cycles overhead per `MMUL`; 8 small multiplies 3.3× faster than register mode |
 | 1 | **`MOV`**: copy rows Matrix C → Matrix A/B on chip | next | LMS block runs as one program with no DMA round trips: estimated ~52 µs → a few µs per block |
 | 2 | **`LOOP`, `WAIT`, `SIGNAL`** + BRAM ping/pong | after 1 | N LMS blocks from one START while the DMA loads the next samples into the other half |
 | 3 | **`SETS`, `VADD`, `VSUB`, `VMUL`, `VAXPY`** on 8 vector lanes (uses 8 of the 16 spare DSPs) | after 2 | LMS in its natural form (y = Xᵀw, e = d − y, w = w + μXe) instead of the matrix tricks, fewer cycles per block |
