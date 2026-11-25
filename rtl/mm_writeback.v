@@ -10,6 +10,8 @@
 //   s2 round and shift          s3 saturate -> BRAM C write registers
 // The row is written to Matrix C BRAM (port A) three clocks after wb_v.
 // sat is a sticky flag (cleared by start) set when any lane saturates.
+// v2.4: the vector_unit (MOV) can take the BRAM C port while write_back is
+// idle (vu_c_en selects it); c_rddata passes the port's read data out.
 // ============================================================================
 module mm_writeback #(
     parameter N     = 8,
@@ -37,15 +39,22 @@ module mm_writeback #(
     (* X_INTERFACE_INFO = "xilinx.com:interface:bram:1.0 BRAM_C RST" *)
     output wire                      bram_c_rst,
     (* X_INTERFACE_INFO = "xilinx.com:interface:bram:1.0 BRAM_C EN" *)
-    output reg                       bram_c_en,
+    output wire                      bram_c_en,
     (* X_INTERFACE_INFO = "xilinx.com:interface:bram:1.0 BRAM_C WE" *)
-    output reg  [0:0]                bram_c_we,
+    output wire [0:0]                bram_c_we,
     (* X_INTERFACE_INFO = "xilinx.com:interface:bram:1.0 BRAM_C ADDR" *)
-    output reg  [$clog2(DEPTH)-1:0]  bram_c_addr,
+    output wire [$clog2(DEPTH)-1:0]  bram_c_addr,
     (* X_INTERFACE_INFO = "xilinx.com:interface:bram:1.0 BRAM_C DIN" *)
-    output reg  [N*DW-1:0]           bram_c_wrdata,
+    output wire [N*DW-1:0]           bram_c_wrdata,
     (* X_INTERFACE_INFO = "xilinx.com:interface:bram:1.0 BRAM_C DOUT" *)
-    input  wire [N*DW-1:0]           bram_c_rddata
+    input  wire [N*DW-1:0]           bram_c_rddata,
+    // ---------------- v2.4: vector_unit shares this port (Matrix C port A)
+    // only while write_back is idle; c_rddata returns the BRAM read data
+    input  wire                      vu_c_en,
+    input  wire                      vu_c_we,
+    input  wire [$clog2(DEPTH)-1:0]  vu_c_addr,
+    input  wire [N*DW-1:0]           vu_c_wdata,
+    output wire [N*DW-1:0]           c_rddata
 );
     wire rst = ~aresetn;
 
@@ -83,24 +92,35 @@ module mm_writeback #(
         end
     endgenerate
 
-    assign bram_c_clk = aclk;
-    assign bram_c_rst = 1'b0;
+    // ---------------- s3: BRAM C write registers
+    reg             c_en_r, c_we_r;
+    reg  [AB-1:0]   c_addr_r;
+    reg  [N*DW-1:0] c_data_r;
+
+    // v2.4: the vector_unit takes the port while it drives vu_c_en
+    assign bram_c_clk    = aclk;
+    assign bram_c_rst    = 1'b0;
+    assign bram_c_en     = c_en_r | vu_c_en;
+    assign bram_c_we     = vu_c_en ? vu_c_we    : c_we_r;
+    assign bram_c_addr   = vu_c_en ? vu_c_addr  : c_addr_r;
+    assign bram_c_wrdata = vu_c_en ? vu_c_wdata : c_data_r;
+    assign c_rddata      = bram_c_rddata;
 
     always @(posedge aclk) begin
         row1 <= row_acc;  a1 <= wb_addr;
         row2 <= r_row;    a2 <= a1;
         if (rst) begin
             v1 <= 1'b0;  v2 <= 1'b0;
-            bram_c_en <= 1'b0;  bram_c_we <= 1'b0;  sat <= 1'b0;
-            bram_c_addr <= 0;   bram_c_wrdata <= 0;
+            c_en_r <= 1'b0;  c_we_r <= 1'b0;  sat <= 1'b0;
+            c_addr_r <= 0;   c_data_r <= 0;
         end else begin
             v1 <= wb_v;
             v2 <= v1;
-            bram_c_en <= v2;
-            bram_c_we <= v2;
+            c_en_r <= v2;
+            c_we_r <= v2;
             if (v2) begin
-                bram_c_addr   <= a2;
-                bram_c_wrdata <= y_row;
+                c_addr_r <= a2;
+                c_data_r <= y_row;
             end
             if (start)               sat <= 1'b0;
             else if (v2 && (|s_row)) sat <= 1'b1;

@@ -14,6 +14,12 @@
  *   TEST 5  8 small multiplies: 8 register-mode STARTs (8 interrupts)
  *           vs one program (1 interrupt), same results, time compared
  *   TEST 6  register mode still works after programs
+ *  v2.4 (skipped automatically on a v2.2 bitstream):
+ *   TEST 7  C2 = A*(A*B): register mode with a DMA round trip vs one program
+ *           with MOV C->B inside the PL - same result, time compared
+ *   TEST 8  MOV in all six directions (A<->B, A<->C, B<->C)
+ *   TEST 9  MOV exceptions (same memory, scalar memory, 0 rows, past the end)
+ *   TEST 10 two programs resident in IMEM, started with simd_prog_run_at()
  * ========================================================================== */
 #include <stdio.h>
 #include <stdint.h>
@@ -119,6 +125,46 @@ static void expect_fault(const char *name, const uint32_t *p, int n, uint32_t ca
                simd_strerror(e), (unsigned long)r.cause, simd_exc_name(r.cause),
                (unsigned long)r.exc_pc, (unsigned long)cause, (unsigned long)pc);
     result(name, e == SIMD_E_FAULT && r.cause == cause && r.exc_pc == pc);
+}
+
+/* ---------------------------------------------------------------- v2.4 helpers */
+static int16_t ZERO[64] __attribute__((aligned(64)));       /* 8 BRAM rows of 0 */
+
+/* HWCFG[7:0] = minor version: 4 or more = MOV / PROG_ENTRY present */
+static int mov_supported(void) { return (mm_rd(MM_HWCFG) & 0xFFu) >= 4u; }
+
+/* C = q15(A * B), row-major */
+static void mul_ref(const int16_t *a, const int16_t *b, int16_t *c, int m, int n, int k)
+{
+    for (int i = 0; i < m; i++)
+        for (int j = 0; j < n; j++) {
+            int64_t acc = 0;
+            for (int kk = 0; kk < k; kk++) acc += (int32_t)a[i * k + kk] * b[kk * n + j];
+            c[i * n + j] = sat16((acc + 16384) >> 15);
+        }
+}
+
+/* C rows [c_row, c_row + rows) = 0, done by the hardware (A x zero matrix),
+ * so a later check cannot pass on old data. rows: multiple of 8, <= 248 */
+static int clear_c(int c_row, int rows)
+{
+    simd_mmul_t op = { (uint32_t)rows, 8, 8, 0, 504, (uint32_t)c_row, MM_OPT_Q15 };
+    return check(simd_load(SIMD_MAT_B, ZERO, 8, 504), "load zeros") &&
+           check(simd_mmul(&op), "clear C");
+}
+
+/* unload C rows and compare with 'expect' (rows * 8 values) */
+static int rows_equal(const char *what, int c_row, int rows, const int16_t *expect)
+{
+    int16_t *buf = JC[NJ - 1];
+    if (!check(simd_unload(buf, rows, c_row), "unload")) return 0;
+    for (int i = 0; i < rows * 8; i++)
+        if (buf[i] != expect[i]) {
+            printf("  %s: C row %d lane %d = %d, expected %d\r\n",
+                   what, c_row + i / 8, i % 8, buf[i], expect[i]);
+            return 0;
+        }
+    return 1;
 }
 
 int main(void)
@@ -293,6 +339,99 @@ int main(void)
         job_make(0, &b, 6000);
         ok = job_load(0, &b) && check(simd_mmul(&op), "register mmul") && job_check(0, &b);
         result("TEST 6  register mode after programs", ok);
+    }
+
+    /* ================================================================ v2.4: MOV */
+    if (!mov_supported()) {
+        printf("\r\n(v2.2 bitstream: MOV / PROG_ENTRY tests skipped - program the v2.4 bitstream)\r\n");
+    } else {
+        /* ------------------------------------------------------ TEST 7 */
+        /* C1 = A*B, then C2 = A*C1: C1 must reach Matrix B.
+         * (a) v2.2 way: unload C1 to DDR, load it into B, second START
+         * (b) v2.4 way: one program, MOV C->B inside the PL            */
+        const job_t b = { 16, 16, 16, 0, 1, 0, 0, 0 };
+        const simd_mmul_t op1 = { 16, 16, 16, 0, 0,   0, MM_OPT_Q15 };
+        const simd_mmul_t op2 = { 16, 16, 16, 0, 256, 64, MM_OPT_Q15 };
+        uint32_t p[] = { I_CFG(16, 16, 16),
+                         I_MMUL(F_Q15, 0, 0, 0),             /* C[0]   = A * B    */
+                         I_MOV(MEM_B, 256, MEM_C, 0, 32),    /* B[256] <- C[0..31] */
+                         I_MMUL(F_Q15, 64, 0, 256),          /* C[64]  = A * C1   */
+                         I_END() };
+        XTime t_reg, t_prog;
+        job_make(0, &b, 6000);                               /* JR[0] = C1        */
+        mul_ref(JA[0], JR[0], JR[1], 16, 16, 16);            /* JR[1] = A * C1    */
+        ok = job_load(0, &b);
+
+        XTime_GetTime(&t0);
+        ok = ok && check(simd_mmul(&op1), "mmul 1") &&
+             check(simd_unload(JC[2], 32, 0), "unload C1") &&
+             check(simd_load(SIMD_MAT_B, JC[2], 32, 256), "load C1 into B") &&
+             check(simd_mmul(&op2), "mmul 2");
+        XTime_GetTime(&t1);
+        t_reg = t1 - t0;
+        ok = ok && rows_equal("register mode C2", 64, 32, JR[1]);
+
+        ok = ok && check(simd_prog_load(p, 5), "prog load") && clear_c(0, 128);
+        XTime_GetTime(&t0);
+        ok = ok && check(simd_prog_run(TMO), "prog run");
+        XTime_GetTime(&t1);
+        t_prog = t1 - t0;
+        simd_prog_result(&r);
+        ok = ok && rows_equal("program C1", 0, 32, JR[0]) && rows_equal("program C2", 64, 32, JR[1]);
+        printf("  C2 = A*(A*B): register mode + DMA round trip %.2f us, program with MOV %.2f us (%lu cycles)\r\n",
+               us(t_reg), us(t_prog), (unsigned long)r.cycles);
+        result("TEST 7  MMUL -> MOV C->B -> MMUL, bit-exact", ok);
+
+        /* ------------------------------------------------------ TEST 8 */
+        {
+            uint32_t q[] = { I_MOV(MEM_B,  64, MEM_A,   0, 16),     /* A -> B */
+                             I_MOV(MEM_A,  96, MEM_B,  64, 16),     /* B -> A */
+                             I_MOV(MEM_C, 160, MEM_A,  96, 16),     /* A -> C */
+                             I_MOV(MEM_B, 128, MEM_C, 160, 16),     /* C -> B */
+                             I_MOV(MEM_C, 208, MEM_B, 128, 16),     /* B -> C */
+                             I_MOV(MEM_A, 304, MEM_C, 208, 16),     /* C -> A */
+                             I_MOV(MEM_C, 320, MEM_A, 304, 16),     /* A -> C */
+                             I_END() };
+            for (int i = 0; i < 128; i++) JA[3][i] = rnd16(32000);
+            ok = clear_c(160, 176) &&
+                 check(simd_load(SIMD_MAT_A, JA[3], 16, 0), "load A") &&
+                 check(simd_prog_load(q, 8), "prog load") && check(simd_prog_run(TMO), "prog run");
+            simd_prog_result(&r);
+            ok = ok && rows_equal("A->B->A->C", 160, 16, JA[3]) &&
+                       rows_equal("..->C->B->C", 208, 16, JA[3]) &&
+                       rows_equal("..->C->A->C", 320, 16, JA[3]);
+            printf("  7 MOVs of 16 rows: %lu cycles\r\n", (unsigned long)r.cycles);
+            result("TEST 8  MOV in all six directions", ok);
+        }
+
+        /* ------------------------------------------------------ TEST 9 */
+        {
+            uint32_t p_same[] = { I_CFG(8, 8, 8), I_MOV(MEM_C, 64, MEM_C, 0, 8), I_END() };
+            uint32_t p_scal[] = { I_CFG(8, 8, 8),
+                                  SIMD_ENC(OP_MOV, 0, SIMD_OPND(MEM_S, 0), SIMD_OPND(MEM_C, 0), 1), I_END() };
+            uint32_t p_zero[] = { I_CFG(8, 8, 8), I_MOV(MEM_B, 0, MEM_C, 0, 0), I_END() };
+            uint32_t p_end[]  = { I_CFG(8, 8, 8), I_MOV(MEM_B, 480, MEM_C, 0, 64), I_END() };
+            expect_fault("TEST 9a MOV C -> C -> OPERAND @1",         p_same, 3, EXC_OPERAND, 1);
+            expect_fault("TEST 9b MOV to scalar memory -> OPERAND",  p_scal, 3, EXC_OPERAND, 1);
+            expect_fault("TEST 9c MOV of 0 rows -> SIZE @1",         p_zero, 3, EXC_SIZE,    1);
+            expect_fault("TEST 9d MOV past the end -> SIZE @1",      p_end,  3, EXC_SIZE,    1);
+        }
+
+        /* ------------------------------------------------------ TEST 10 */
+        {
+            uint32_t prog0[]  = { I_CFG(8, 8, 8), I_END() };
+            uint32_t prog20[] = { I_MOV(MEM_C, 400, MEM_A, 0, 16), I_END() };   /* A[0] = TEST 8 data */
+            ok = clear_c(400, 16) &&
+                 check(simd_prog_load_at(0, prog0, 2), "load at 0") &&
+                 check(simd_prog_load_at(20, prog20, 2), "load at 20") &&
+                 check(simd_prog_run_at(20, TMO), "run at 20");
+            simd_prog_result(&r);
+            ok = ok && r.pc == 21 && rows_equal("program at 20", 400, 16, JA[3]);
+            ok = ok && check(simd_prog_run_at(0, TMO), "run at 0");
+            simd_prog_result(&r);
+            ok = ok && r.pc == 1;
+            result("TEST 10 two resident programs, PROG_ENTRY", ok);
+        }
     }
 
     simd_get_stats(&s1);

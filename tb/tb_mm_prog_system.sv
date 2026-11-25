@@ -1,6 +1,6 @@
 `timescale 1ns/1ps
 // ============================================================================
-// tb_mm_prog_system (v2.2) - program mode through the whole PL datapath
+// tb_mm_prog_system (v2.2 / v2.4) - program mode through the whole PL datapath
 //
 // Same set-up as tb_mm_accel_system (BFMs for the PS and the DMAs), but the
 // multiplies are run by a PROGRAM in the instruction memory:
@@ -12,6 +12,14 @@
 //      wrong operand memory, reserved flag, CFG flags, PC overflow, ABORT;
 //      writes to IMEM and register START ignored while a program runs
 //   5  register mode (v2) still works after programs
+//  v2.4 (MOV in the vector_unit, PROG_ENTRY):
+//   6  MMUL -> MOV C->B -> MMUL: the second multiply uses the first result
+//      without leaving the PL (C2 = A * (A * B)), one interrupt
+//   7  MOV in all six directions (A->B, B->A, A->C, C->B, B->C, C->A)
+//   8  full-memory MOV (64 slots = 512 rows), clocks per row
+//   9  MOV exceptions: same memory, scalar memory, flags, 0 slots,
+//      destination / source past the end, more than 64 slots
+//  10  two programs resident: RUN at PROG_ENTRY, entry beyond IMEM faults
 // ============================================================================
 module tb_mm_prog_system;
     localparam int N = 8, DW = 16, DEPTH = 512, RW = 128, MAXE = 64*64, NJ = 4;
@@ -23,11 +31,12 @@ module tb_mm_prog_system;
                             LOAD_B_COUNT = 12'h48, HWCFG = 12'h4C,
                             PROG_CTRL = 12'h50, PROG_STATUS = 12'h54, PROG_PC = 12'h58,
                             EXC_CAUSE = 12'h5C, EXC_PC = 12'h60, IMEM_DEPTH = 12'h64,
-                            IMEM = 12'h400;
+                            PROG_ENTRY = 12'h68, IMEM = 12'h400;
     // instruction set (mm_prog_ctrl.v)
-    localparam int OP_TRAP = 0, OP_END = 1, OP_CFG = 2, OP_VADD = 5, OP_MMUL = 10;
+    localparam int OP_TRAP = 0, OP_END = 1, OP_CFG = 2, OP_MOV = 4, OP_VADD = 5, OP_MMUL = 10;
     localparam int F_Q15 = 1, F_TA = 2, F_ACC = 4;
-    localparam int MEM_A = 0, MEM_B = 1, MEM_C = 2;
+    localparam int MEM_A = 0, MEM_B = 1, MEM_C = 2, MEM_S = 3;
+    // EXC_PC is the register offset above, so the PC-overflow cause is EXC_PC_OVF
     localparam int EXC_ILLEGAL = 1, EXC_OPERAND = 2, EXC_SIZE = 3, EXC_PC_OVF = 4, EXC_ABORT = 5;
 
     logic clk = 1'b0, aresetn = 1'b0;
@@ -109,6 +118,11 @@ module tb_mm_prog_system;
     function automatic logic [31:0] i_mmul(input int fl, input int c_row, input int a_row, input int b_row);
         i_mmul = enc(OP_MMUL, fl, opnd(MEM_C, c_row), opnd(MEM_A, a_row), opnd(MEM_B, b_row));
     endfunction
+    // dst_mem[dst_row ..] <- src_mem[src_row ..], 'rows' rows (multiples of 8)
+    function automatic logic [31:0] i_mov(input int dst_mem, input int dst_row,
+                                          input int src_mem, input int src_row, input int rows);
+        i_mov = enc(OP_MOV, 0, opnd(dst_mem, dst_row), opnd(src_mem, src_row), rows / N);
+    endfunction
 
     task automatic chk(input string name, input logic [31:0] got, input logic [31:0] exp);
         checks++;
@@ -133,6 +147,18 @@ module tb_mm_prog_system;
                 if (ta) DA[k*M + i] = A[i*K + k];
                 else    DA[i*K + k] = A[i*K + k];
         any_sat = s;
+    endtask
+
+    // EXP[jd] = q(A (MxK, from the last make_job) * EXP[js] (KxNN)): a chained multiply
+    task automatic chain_expect(input int M, input int K, input int NN, input int js, input int jd);
+        longint acc;
+        bit s = 0;
+        for (int i = 0; i < M; i++)
+            for (int c = 0; c < NN; c++) begin
+                acc = 0;
+                for (int k = 0; k < K; k++) acc += longint'(A[i*K + k]) * EXP[js][k*NN + c];
+                EXP[jd][i*NN + c] = wbq(acc, 1'b1, s);
+            end
     endtask
 
     task automatic dma_load_ab(input int abase, input int nA, input int bbase, input int nB);
@@ -189,8 +215,12 @@ module tb_mm_prog_system;
     // program under test (filled with  P = {i_cfg(..), i_mmul(..), i_end()};)
     logic [31:0] P[$];
 
+    task automatic load_prog_at(input int base);
+        for (int i = 0; i < P.size(); i++) bfm.write(IMEM + 4*(base + i), P[i]);
+    endtask
+
     task automatic load_prog();
-        for (int i = 0; i < P.size(); i++) bfm.write(IMEM + 4*i, P[i]);
+        load_prog_at(0);
     endtask
 
     // RUN, wait for the interrupt, read status; clears the interrupt
@@ -351,6 +381,94 @@ module tb_mm_prog_system;
         bfm.write(IRQ_STAT, 1);
         check_c("5: register-mode START after programs", 0, 0, 16, 16);
         if (errors == e0) $display("  PASS  5: register mode unchanged");
+
+        // ==================================================== v2.4: MOV, PROG_ENTRY
+        // ---------------------------------------------------- 6: MMUL -> MOV C->B -> MMUL
+        e0 = errors;  i0 = n_irq;  s0 = n_seq_start;
+        make_job(0, 16, 16, 16, 0, 1, 6000, s1);            // EXP[0] = C1 = A * B
+        dma_load_ab(0, 16*16, 0, 16*16);
+        chain_expect(16, 16, 16, 0, 1);                     // EXP[1] = C2 = A * C1
+        P = {i_cfg(16, 16, 16),
+             i_mmul(F_Q15, 0, 0, 0),                        // C[0]   = A * B
+             i_mov(MEM_B, 256, MEM_C, 0, 32),               // B[256] <- C[0], 32 rows
+             i_mmul(F_Q15, 64, 0, 256),                     // C[64]  = A * C1
+             i_end()};
+        load_prog();
+        run_prog(ps, cyc);
+        chk("6: PROG_STATUS = DONE", ps & 32'h7, 32'h2);
+        chk("6: one interrupt", n_irq - i0, 1);
+        chk("6: two sequencer starts (MOV is not a multiply)", n_seq_start - s0, 2);
+        check_c("6a: C1 = A * B",                        0, 0,  16, 16);
+        check_c("6b: C2 = A * C1, C1 moved C->B in PL",  1, 64, 16, 16);
+        if (errors == e0) $display("  PASS  6: MMUL -> MOV -> MMUL chain, %0d cycles", cyc);
+
+        // ---------------------------------------------------- 7: MOV in all six directions
+        e0 = errors;
+        for (int i = 0; i < 16*N; i++) begin DA[i] = rnd(-30000, 30000); EXP[2][i] = DA[i]; end
+        dma_load_ab(0, 16*N, 0, 0);                         // 16 rows into A[0]
+        P = {i_mov(MEM_B,  64, MEM_A,   0, 16),             // A -> B
+             i_mov(MEM_A,  96, MEM_B,  64, 16),             // B -> A
+             i_mov(MEM_C, 160, MEM_A,  96, 16),             // A -> C
+             i_mov(MEM_B, 128, MEM_C, 160, 16),             // C -> B
+             i_mov(MEM_C, 208, MEM_B, 128, 16),             // B -> C
+             i_mov(MEM_A, 304, MEM_C, 208, 16),             // C -> A
+             i_mov(MEM_C, 320, MEM_A, 304, 16),             // A -> C
+             i_end()};
+        load_prog();
+        run_prog(ps, cyc);
+        chk("7: PROG_STATUS = DONE", ps & 32'h7, 32'h2);
+        check_c("7a: A->B->A->C",            2, 160, 16, N);
+        check_c("7b: ... ->C->B->C",         2, 208, 16, N);
+        check_c("7c: ... ->C->A->C",         2, 320, 16, N);
+        if (errors == e0) $display("  PASS  7: MOV A<->B, A<->C, B<->C, 7 MOVs of 16 rows in %0d cycles", cyc);
+
+        // ---------------------------------------------------- 8: full-memory MOV
+        e0 = errors;
+        for (int i = 0; i < MAXE; i++) begin DA[i] = rnd(-32768, 32767); EXP[3][i] = DA[i]; end
+        dma_load_ab(0, MAXE, 0, 0);                         // all 512 rows of A
+        P = {i_mov(MEM_C, 0, MEM_A, 0, 512), i_end()};
+        load_prog();
+        run_prog(ps, cyc);
+        chk("8: PROG_STATUS = DONE", ps & 32'h7, 32'h2);
+        check_c("8: 512 rows A -> C", 3, 0, 64, 64);
+        if (errors == e0) $display("  PASS  8: 512-row MOV in %0d cycles (%.3f clocks / row)", cyc, cyc / 512.0);
+
+        // ---------------------------------------------------- 9: MOV exceptions
+        P = {i_cfg(8, 8, 8), i_mov(MEM_C, 64, MEM_C, 0, 8), i_end()};
+        expect_fault("9a: MOV C -> C (same memory)", EXC_OPERAND, 1);
+        P = {i_cfg(8, 8, 8), enc(OP_MOV, 0, opnd(MEM_S, 0), opnd(MEM_C, 0), 1), i_end()};
+        expect_fault("9b: MOV to the scalar memory", EXC_OPERAND, 1);
+        P = {i_cfg(8, 8, 8), enc(OP_MOV, 1, opnd(MEM_B, 0), opnd(MEM_C, 0), 1), i_end()};
+        expect_fault("9c: MOV with flags", EXC_OPERAND, 1);
+        P = {i_cfg(8, 8, 8), enc(OP_MOV, 0, opnd(MEM_B, 0), opnd(MEM_C, 0), 0), i_end()};
+        expect_fault("9d: MOV of 0 slots", EXC_SIZE, 1);
+        P = {i_cfg(8, 8, 8), i_mov(MEM_B, 480, MEM_C, 0, 64), i_end()};
+        expect_fault("9e: destination past the end", EXC_SIZE, 1);
+        P = {i_cfg(8, 8, 8), i_mov(MEM_B, 0, MEM_C, 448, 128), i_end()};
+        expect_fault("9f: source past the end", EXC_SIZE, 1);
+        P = {i_cfg(8, 8, 8), enc(OP_MOV, 0, opnd(MEM_B, 0), opnd(MEM_C, 0), 65), i_end()};
+        expect_fault("9g: more than 64 slots", EXC_SIZE, 1);
+
+        // ---------------------------------------------------- 10: PROG_ENTRY
+        e0 = errors;
+        P = {i_cfg(8, 8, 8), i_end()};                      // program at 0
+        load_prog_at(0);
+        P = {i_mov(MEM_C, 400, MEM_A, 0, 16), i_end()};     // program at 20 (A[0] = test 8 data)
+        load_prog_at(20);
+        bfm.write(PROG_ENTRY, 20);
+        bfm.read(PROG_ENTRY, v);  chk("10: PROG_ENTRY read-back", v, 20);
+        run_prog(ps, cyc);
+        chk("10: PROG_STATUS = DONE", ps & 32'h7, 32'h2);
+        bfm.read(PROG_PC, v);     chk("10: stopped at the END at 21", v, 21);
+        check_c("10: program at entry 20 ran", 3, 400, 16, N);
+        bfm.write(PROG_ENTRY, 0);
+        run_prog(ps, cyc);
+        bfm.read(PROG_PC, v);     chk("10: entry 0 runs the first program", v, 1);
+        bfm.write(PROG_ENTRY, 64);                          // beyond the 64-word memory
+        P = {};
+        expect_fault("10: PROG_ENTRY = 64 -> PC fault", EXC_PC_OVF, 64);
+        bfm.write(PROG_ENTRY, 0);
+        if (errors == e0) $display("  PASS  10: two resident programs, PROG_ENTRY");
 
         if (errors == 0) $display("RESULT: PASS  (%0d checks)", checks);
         else             $display("RESULT: FAIL  (%0d errors / %0d checks)", errors, checks);

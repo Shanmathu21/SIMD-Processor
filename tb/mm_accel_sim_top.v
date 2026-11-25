@@ -1,7 +1,9 @@
 `timescale 1ns/1ps
 // ============================================================================
-// mm_accel_sim_top - simulation copy of the PL part of the v2.2 block design.
+// mm_accel_sim_top - simulation copy of the PL part of the v2.4 block design.
 // v2.2: prog_ctrl sits between ctrl_regs and sequencer / write_back.
+// v2.4: vector_unit (MOV) shares the compute-side BRAM ports through the
+//       sequencer (A, B port B) and write_back (C port A).
 //
 // Same custom blocks and wiring as scripts/create_mm_bd.tcl, with
 // bram_tdp_model in place of the three Block Memory Generator IPs.
@@ -78,6 +80,15 @@ module mm_accel_sim_top #(
     wire [7:0]    imem_waddr, imem_raddr, prog_pc, exc_pc;
     wire [31:0]   imem_wdata, imem_rdata;
     wire [3:0]    exc_cause;
+    // vector_unit (v2.4)
+    wire [7:0]    prog_entry;
+    wire          vu_start, vu_busy, vu_done;
+    wire [1:0]    vu_src_mem, vu_dst_mem;
+    wire [AB-1:0] vu_src_row, vu_dst_row;
+    wire [AB:0]   vu_rows;
+    wire          vu_a_en, vu_a_we, vu_b_en, vu_b_we, vu_c_en, vu_c_we;
+    wire [AB-1:0] vu_a_addr, vu_b_addr, vu_c_addr;
+    wire [RW-1:0] vu_a_wdata, vu_b_wdata, vu_c_wdata, c_rddata;
     wire          load_a_arm, load_b_arm;
     wire [AB-1:0] load_a_addr, load_b_addr;
     wire [15:0]   rows_a, rows_b;
@@ -119,7 +130,7 @@ module mm_accel_sim_top #(
         .load_b_arm(load_b_arm), .load_b_addr(load_b_addr), .rows_b(rows_b),
         .unload_go(unload_go), .unload_addr(unload_addr), .unload_rows(unload_rows),
         .unload_busy(unload_busy),
-        .prog_run(prog_run), .prog_abort(prog_abort),
+        .prog_run(prog_run), .prog_abort(prog_abort), .prog_entry(prog_entry),
         .imem_we(imem_we), .imem_waddr(imem_waddr), .imem_wdata(imem_wdata),
         .imem_raddr(imem_raddr), .imem_rdata(imem_rdata),
         .prog_running(prog_running), .prog_done(prog_done), .prog_fault(prog_fault),
@@ -136,12 +147,28 @@ module mm_accel_sim_top #(
         .a_base(a_base), .b_base(b_base), .c_base(c_base), .ta(ta), .qshift(qshift),
         .seq_busy(busy), .seq_done(done), .wb_sat(sat),
         .busy(busy_all), .reg_done(reg_done),
-        .prog_run(prog_run), .prog_abort(prog_abort),
+        .prog_run(prog_run), .prog_abort(prog_abort), .prog_entry(prog_entry),
         .imem_we(imem_we), .imem_waddr(imem_waddr), .imem_wdata(imem_wdata),
         .imem_raddr(imem_raddr), .imem_rdata(imem_rdata),
         .prog_running(prog_running), .prog_done(prog_done), .prog_fault(prog_fault),
         .prog_sat(prog_sat), .prog_pc(prog_pc), .exc_pc(exc_pc), .exc_cause(exc_cause),
-        .prog_irq(prog_irq)
+        .prog_irq(prog_irq),
+        .vu_start(vu_start), .vu_src_mem(vu_src_mem), .vu_src_row(vu_src_row),
+        .vu_dst_mem(vu_dst_mem), .vu_dst_row(vu_dst_row), .vu_rows(vu_rows),
+        .vu_busy(vu_busy), .vu_done(vu_done)
+    );
+
+    mm_vector_unit #(.N(N), .DW(DW), .DEPTH(DEPTH)) vector_unit (
+        .aclk(aclk), .aresetn(aresetn),
+        .vu_start(vu_start), .vu_src_mem(vu_src_mem), .vu_src_row(vu_src_row),
+        .vu_dst_mem(vu_dst_mem), .vu_dst_row(vu_dst_row), .vu_rows(vu_rows),
+        .vu_busy(vu_busy), .vu_done(vu_done),
+        .vu_a_en(vu_a_en), .vu_a_we(vu_a_we), .vu_a_addr(vu_a_addr), .vu_a_wdata(vu_a_wdata),
+        .a_rddata(feed_a),
+        .vu_b_en(vu_b_en), .vu_b_we(vu_b_we), .vu_b_addr(vu_b_addr), .vu_b_wdata(vu_b_wdata),
+        .b_rddata(feed_b),
+        .vu_c_en(vu_c_en), .vu_c_we(vu_c_we), .vu_c_addr(vu_c_addr), .vu_c_wdata(vu_c_wdata),
+        .c_rddata(c_rddata)
     );
 
     mm_axis_loader #(.N(N), .DW(DW), .DEPTH(DEPTH)) stream_loader_a (
@@ -174,7 +201,9 @@ module mm_accel_sim_top #(
         .feed_v(feed_v), .feed_pos(feed_pos), .feed_first(feed_first), .feed_last(feed_last),
         .feed_ta(feed_ta), .feed_a(feed_a), .feed_b(feed_b),
         .tile_ready(tile_ready), .pe_rd_row(pe_rd_row),
-        .wb_v(wb_v), .wb_addr(wb_addr)
+        .wb_v(wb_v), .wb_addr(wb_addr),
+        .vu_a_en(vu_a_en), .vu_a_we(vu_a_we), .vu_a_addr(vu_a_addr), .vu_a_wdata(vu_a_wdata),
+        .vu_b_en(vu_b_en), .vu_b_we(vu_b_we), .vu_b_addr(vu_b_addr), .vu_b_wdata(vu_b_wdata)
     );
 
     mm_transpose_feed #(.N(N), .DW(DW)) transpose_feed (
@@ -194,7 +223,9 @@ module mm_accel_sim_top #(
         .aclk(aclk), .aresetn(aresetn),
         .start(start), .qshift(qshift), .wb_v(wb_v), .wb_addr(wb_addr), .row_acc(row_acc), .sat(sat),
         .bram_c_clk(cA_clk), .bram_c_rst(), .bram_c_en(cA_en), .bram_c_we(cA_we), .bram_c_addr(cA_addr),
-        .bram_c_wrdata(cA_din), .bram_c_rddata(cA_dout)
+        .bram_c_wrdata(cA_din), .bram_c_rddata(cA_dout),
+        .vu_c_en(vu_c_en), .vu_c_we(vu_c_we), .vu_c_addr(vu_c_addr), .vu_c_wdata(vu_c_wdata),
+        .c_rddata(c_rddata)
     );
 
     mm_axis_unloader #(.N(N), .DW(DW), .DEPTH(DEPTH)) stream_unloader (

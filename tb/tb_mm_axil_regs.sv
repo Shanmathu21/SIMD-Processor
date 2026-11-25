@@ -36,6 +36,7 @@ module tb_mm_axil_regs;
     logic [7:0] prog_pc = 8'h2A, exc_pc = 8'h05;
     logic [3:0] exc_cause = 4'd3;
     wire  prog_run, prog_abort, imem_we;
+    wire  [7:0]  prog_entry;
     wire  [7:0]  imem_waddr, imem_raddr;
     wire  [31:0] imem_wdata;
     wire  [31:0] imem_rdata = {24'hABCDEF, imem_raddr};   // read-back = marker + address
@@ -60,7 +61,7 @@ module tb_mm_axil_regs;
         .load_b_arm(load_b_arm), .load_b_addr(load_b_addr), .rows_b(rows_b),
         .unload_go(unload_go), .unload_addr(unload_addr), .unload_rows(unload_rows),
         .unload_busy(unload_busy),
-        .prog_run(prog_run), .prog_abort(prog_abort),
+        .prog_run(prog_run), .prog_abort(prog_abort), .prog_entry(prog_entry),
         .imem_we(imem_we), .imem_waddr(imem_waddr), .imem_wdata(imem_wdata),
         .imem_raddr(imem_raddr), .imem_rdata(imem_rdata),
         .prog_running(prog_running), .prog_done(prog_done), .prog_fault(prog_fault),
@@ -119,7 +120,7 @@ module tb_mm_axil_regs;
         aresetn = 1;
 
         rd_chk("INFO",                    INFO,    32'h4D08_0200);
-        rd_chk("HWCFG (125 MHz, version 2)", HWCFG, 32'h007D_0200);
+        rd_chk("HWCFG (125 MHz, version 2.4)", HWCFG, 32'h007D_0204);
         rd_chk("reset DIM_M",             DIM_M,   32'd8);
         rd_chk("reset OPTIONS (Q15 on)",  OPTIONS, 32'd1);
 
@@ -248,6 +249,12 @@ module tb_mm_axil_regs;
         @(negedge clk);
         chk("prog_irq raises the interrupt", irq, 1);
         bfm.write(IRQ_STAT, 1);
+
+        // ---- v2.4 PROG_ENTRY
+        rd_chk("PROG_ENTRY reset value", 12'h068, 0);
+        bfm.write(12'h068, 32'h0000_0115);                   // only bits 7:0 are kept
+        rd_chk("PROG_ENTRY read-back", 12'h068, 32'h15);
+        chk("prog_entry port", prog_entry, 8'h15);
 
         if (errors == 0) $display("RESULT: PASS  (%0d checks)", checks);
         else             $display("RESULT: FAIL  (%0d errors / %0d checks)", errors, checks);
