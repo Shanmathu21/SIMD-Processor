@@ -20,6 +20,76 @@ v1 (Cannon dataflow, one DMA, 100 MHz), tested on the board, is kept as the Git 
 >
 > **Note:** this branch started from `dev` at 8d15d8b (v2.4) to try the PE-row-0 vector lanes; v2.7 was then brought over from `dev` (419b009). `dev` also has a different v2.5 (a separate 8-DSP vector unit), which is not in this branch.
 
+## Current state (v2.8): who does what, bottleneck, goals
+
+### Hardware / software split
+
+**Matrix multiply (64x64x64, 34x faster than the ARM)**
+
+| Work | Hardware | Software (ARM) |
+|---|---|---|
+| Load A and B | 2 DMAs (HP0, HP2) | starts the DMAs |
+| Transpose, multiply, accumulate, round | 64 PEs, 99% busy | - |
+| Unload C | DMA | starts it |
+
+**Block-LMS (5.59 us per block, 1.9x faster than the ARM, bit-exact)**
+
+| Work | Hardware | Software (ARM) |
+|---|---|---|
+| Prepare the new samples (136 values per block) | - | copies them (small) |
+| Send them to the accelerator | DMA, overlapped with compute (ping/pong) | starts the DMA |
+| Wait until the data has arrived | `WAIT` | - |
+| Build the data matrix (8 shifted copies) | `VSHIFT` | - |
+| Error r, gradient g, weight update | `MMUL` + `MOV` | - |
+| Next block (100 blocks) | `LOOP` | - |
+| "This half is free" | `SIGNAL` | refills that half |
+| Read the final weights | DMA | once, at the end |
+
+Chip resources: 64 DSP48 (80%), 13,611 LUTs (77%), 19.5 BRAM tiles, 125 MHz with +0.133 ns slack.
+
+### Bottleneck now: the PL itself
+
+For the first time the ARM and the DMA are not the limit. One LMS block is
+**689 PL cycles (5.5 us)**; split (estimated from the measured instruction
+times):
+
+| Part | Cycles (approx.) | Share |
+|---|---|---|
+| 9 x `VSHIFT` (data matrix) | ~180 | 26% |
+| `MMUL` r, `MMUL` g, update `MMUL`, 5 `MOV`s | ~470 | 69% |
+| `LOOP`, `WAIT`, `SIGNAL`, `CFG` | ~40 | 5% |
+
+Why: one filter with 8 taps has a single weight column, but the multiplies
+work on 8 columns (w padded to 8), so **7 of the 8 PE columns compute zeros**;
+and every instruction has about 10 cycles of fetch / decode / check overhead
+on these small blocks.
+
+Next improvements:
+1. **8 channels at once** (8 antennas / 8 filters): the 8 columns carry 8
+   weight vectors, about 8x more LMS work in nearly the same cycles; this is
+   what RF beamforming needs.
+2. **LMS in natural form with the vector lanes** (`VSUB`, `VAXPY` instead of the
+   padded `MMUL`s and `MOV`s): fewer instructions per block.
+3. **Fewer, larger instructions**, e.g. one `VSHIFT` writing all 8 taps
+   (~180 -> ~70 cycles).
+
+### Goals
+
+| Goal | Status |
+|---|---|
+| Matrix-multiply accelerator much faster than the ARM | done: 34x (64^3 in 59.4 us) |
+| Timing closure, higher clock | done: 125 MHz, met in every version |
+| 2 DMAs, BRAM ping/pong, outer-product array | done |
+| Own ISA / program mode in hardware | done: 14 instructions |
+| Vector operations without extra DSPs | done: PE row 0 as 8 lanes |
+| Variable vector length (64, 256, ...) | done: size from `CFG`, up to 4096 values |
+| LMS on Python/MATLAB data, bit-exact | done: all four flows |
+| **LMS faster than the ARM** | **done: 1.9x** (4-6x slower before v2.8) |
+| Control in hardware, the ARM only feeds data | done: one start for all blocks |
+| Multi-channel / natural-form LMS, `MTRANS`, `ACC` | next |
+| RF demo with real RF samples, final report | open |
+| One agreed version on `dev` / `main` | open: v2.8 is on `v2.5-pe-row`; `dev` has a different v2.5 |
+
 ## Data path
 
 ```
