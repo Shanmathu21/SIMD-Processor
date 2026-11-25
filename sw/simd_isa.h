@@ -1,5 +1,6 @@
 /* ==========================================================================
- * simd_isa.h - instruction encoding for program mode (v2.2, MOV in v2.4)
+ * simd_isa.h - instruction encoding for program mode (v2.2, MOV in v2.4,
+ *              vector lanes SETS/VADD/VSUB/VMUL/VAXPY in v2.5)
  *              matches rtl/mm_prog_ctrl.v
  *
  *   31    28 27    24 23      16 15       8 7        0
@@ -27,13 +28,13 @@
 #define OP_TRAP     0x0u    /* illegal instruction (empty memory)          */
 #define OP_END      0x1u    /* stop, interrupt                             */
 #define OP_CFG      0x2u    /* M = RD, N = RS1, K = RS2                    */
-#define OP_SETS     0x3u    /* reserved (v2.5)                             */
+#define OP_SETS     0x3u    /* scalar s = {RS1, RS2} for VAXPY  (v2.5)     */
 #define OP_MOV      0x4u    /* RD <- RS1, RS2 slots of 8 rows   (v2.4)     */
-#define OP_VADD     0x5u    /* reserved (v2.5)                             */
-#define OP_VSUB     0x6u    /* reserved (v2.5)                             */
-#define OP_VMUL     0x7u    /* reserved (v2.5)                             */
-#define OP_VAXPY    0x8u    /* reserved (v2.5)                             */
-#define OP_VPERM    0x9u    /* reserved (v2.5)                             */
+#define OP_VADD     0x5u    /* RD = RS1 + RS2      element-wise (v2.5)     */
+#define OP_VSUB     0x6u    /* RD = RS1 - RS2                   (v2.5)     */
+#define OP_VMUL     0x7u    /* RD = RS1 * RS2      (F_Q15 opt.) (v2.5)     */
+#define OP_VAXPY    0x8u    /* RD = s * RS1 + RS2  (F_Q15 opt.) (v2.5)     */
+#define OP_VPERM    0x9u    /* reserved                                    */
 #define OP_MMUL     0xAu    /* C[RD] = A[RS1] * B[RS2]                     */
 #define OP_MTRANS   0xBu    /* reserved                                    */
 #define OP_LOOP     0xCu    /* reserved (v2.6)                             */
@@ -50,7 +51,7 @@
 #define MEM_A       0u
 #define MEM_B       1u
 #define MEM_C       2u
-#define MEM_S       3u      /* scalar registers (later)                    */
+#define MEM_S       3u      /* scalar registers (not an operand memory)    */
 
 /* ---------------------------------------------------------------- exception causes (EXC_CAUSE) */
 #define EXC_NONE    0u
@@ -78,5 +79,16 @@
  * any memory to any other memory (MEM_A, MEM_B, MEM_C), one row per clock */
 #define I_MOV(dst_mem, dst_row, src_mem, src_row, rows) \
     SIMD_ENC(OP_MOV, 0, SIMD_OPND(dst_mem, dst_row), SIMD_OPND(src_mem, src_row), (uint32_t)(rows) >> 3)
+
+/* v2.5: element-wise on the M x N block set by I_CFG (M*N/8 rows, 8 values per row),
+ * run on PE row 0 as 8 vector lanes. x (RS1) and y (RS2) must be in different
+ * memories; the destination may be the memory of x or y (then about 2 clocks per
+ * row instead of 1). VADD/VSUB: no flags. VMUL/VAXPY: F_Q15 = round and >> 15.     */
+#define I_SETS(s)                  SIMD_ENC(OP_SETS, 0, 0, ((uint32_t)(s) >> 8) & 0xFFu, (uint32_t)(s) & 0xFFu)
+#define I_VOP(op, fl, d_mem, d_row, x_mem, x_row, y_mem, y_row)     SIMD_ENC((op), (fl), SIMD_OPND(d_mem, d_row), SIMD_OPND(x_mem, x_row), SIMD_OPND(y_mem, y_row))
+#define I_VADD(d_mem, d_row, x_mem, x_row, y_mem, y_row)       I_VOP(OP_VADD, 0, d_mem, d_row, x_mem, x_row, y_mem, y_row)
+#define I_VSUB(d_mem, d_row, x_mem, x_row, y_mem, y_row)       I_VOP(OP_VSUB, 0, d_mem, d_row, x_mem, x_row, y_mem, y_row)
+#define I_VMUL(fl, d_mem, d_row, x_mem, x_row, y_mem, y_row)   I_VOP(OP_VMUL, fl, d_mem, d_row, x_mem, x_row, y_mem, y_row)
+#define I_VAXPY(fl, d_mem, d_row, x_mem, x_row, y_mem, y_row)  I_VOP(OP_VAXPY, fl, d_mem, d_row, x_mem, x_row, y_mem, y_row)
 
 #endif

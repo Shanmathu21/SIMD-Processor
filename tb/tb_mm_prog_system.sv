@@ -33,7 +33,7 @@ module tb_mm_prog_system;
                             EXC_CAUSE = 12'h5C, EXC_PC = 12'h60, IMEM_DEPTH = 12'h64,
                             PROG_ENTRY = 12'h68, IMEM = 12'h400;
     // instruction set (mm_prog_ctrl.v)
-    localparam int OP_TRAP = 0, OP_END = 1, OP_CFG = 2, OP_MOV = 4, OP_VADD = 5, OP_MMUL = 10;
+    localparam int OP_TRAP = 0, OP_END = 1, OP_CFG = 2, OP_MOV = 4, OP_SETS = 3, OP_VADD = 5, OP_VSUB = 6, OP_VMUL = 7, OP_VAXPY = 8, OP_VPERM = 9, OP_MMUL = 10;
     localparam int F_Q15 = 1, F_TA = 2, F_ACC = 4;
     localparam int MEM_A = 0, MEM_B = 1, MEM_C = 2, MEM_S = 3;
     // EXC_PC is the register offset above, so the PC-overflow cause is EXC_PC_OVF
@@ -124,6 +124,29 @@ module tb_mm_prog_system;
         i_mov = enc(OP_MOV, 0, opnd(dst_mem, dst_row), opnd(src_mem, src_row), rows / N);
     endfunction
 
+    // v2.5 vector instructions: RD = destination, RS1 = x, RS2 = y
+    function automatic logic [31:0] i_vec(input int op, input int fl, input int dm, input int dr,
+                                          input int xm, input int xr, input int ym, input int yr);
+        return enc(op, fl, opnd(dm, dr), opnd(xm, xr), opnd(ym, yr));
+    endfunction
+    function automatic logic [31:0] i_sets(input int sv);
+        return enc(OP_SETS, 0, 0, (sv >> 8) & 255, sv & 255);
+    endfunction
+    // reference model of one lane (same maths as the hardware)
+    function automatic logic signed [DW-1:0] vref(input int op, input bit q, input int sv,
+                                                   input int x, input int y);
+        longint r;
+        case (op)
+            1: r = longint'(x) + y;
+            2: r = longint'(x) - y;
+            3: r = q ? ((longint'(x) * y + 16384) >>> 15) : longint'(x) * y;
+            default: r = q ? ((longint'(sv) * x + (longint'(y) <<< 15) + 16384) >>> 15)
+                           : longint'(sv) * x + y;
+        endcase
+        if (r > 32767)  return 16'sh7FFF;
+        if (r < -32768) return 16'sh8000;
+        return r[DW-1:0];
+    endfunction
     task automatic chk(input string name, input logic [31:0] got, input logic [31:0] exp);
         checks++;
         if (got !== exp) begin errors++; $display("  FAIL  %s: got 0x%h, expected 0x%h", name, got, exp); end
@@ -315,8 +338,8 @@ module tb_mm_prog_system;
         if (errors == e0) $display("  PASS  3: 64x64x64 program %0d cycles (register mode ~4123)", cyc);
 
         // ---------------------------------------------------- 4: exceptions
-        P = {i_cfg(8, 8, 8), enc(OP_VADD, 0, 0, 0, 0), i_end()};
-        expect_fault("4a: illegal opcode (VADD not in v2.2)", EXC_ILLEGAL, 1);
+        P = {i_cfg(8, 8, 8), enc(OP_VPERM, 0, 0, 0, 0), i_end()};
+        expect_fault("4a: illegal opcode (VPERM not implemented)", EXC_ILLEGAL, 1);
         P = {i_cfg(8, 8, 8), 32'h0000_0000, i_end()};
         expect_fault("4b: TRAP (all-zero word)", EXC_ILLEGAL, 1);
         P = {i_cfg(12, 8, 8), i_mmul(F_Q15, 0, 0, 0), i_end()};
@@ -469,6 +492,109 @@ module tb_mm_prog_system;
         expect_fault("10: PROG_ENTRY = 64 -> PC fault", EXC_PC_OVF, 64);
         bfm.write(PROG_ENTRY, 0);
         if (errors == e0) $display("  PASS  10: two resident programs, PROG_ENTRY");
+
+        // ---------------------------------------------------- 11: v2.5 vector lanes (PE row 0)
+        e0 = errors;
+        for (int i = 0; i < 16*N; i++) begin DA[i] = rnd(-20000, 20000); DB[i] = rnd(-20000, 20000); end
+        dma_load_ab(0, 16*N, 0, 16*N);                      // x = A rows 0..15, y = B rows 0..15
+        for (int i = 0; i < 16*N; i++) begin
+            EXP[0][i] = vref(1, 0, 0,      DA[i], DB[i]);   // VADD
+            EXP[1][i] = vref(2, 0, 0,      DA[i], DB[i]);   // VSUB
+            EXP[2][i] = vref(3, 1, 0,      DA[i], DB[i]);   // VMUL  Q15
+            EXP[3][i] = vref(4, 1, -12345, DA[i], DB[i]);   // VAXPY Q15
+        end
+        P = {i_cfg(16, 8, 8),
+             i_vec(OP_VADD,  0,     MEM_C,  0, MEM_A, 0, MEM_B, 0),
+             i_vec(OP_VSUB,  0,     MEM_C, 16, MEM_A, 0, MEM_B, 0),
+             i_vec(OP_VMUL,  F_Q15, MEM_C, 32, MEM_A, 0, MEM_B, 0),
+             i_sets(-12345),
+             i_vec(OP_VAXPY, F_Q15, MEM_C, 48, MEM_A, 0, MEM_B, 0),
+             i_end()};
+        load_prog();
+        s0 = n_seq_start;  i0 = n_irq;
+        run_prog(ps, cyc);
+        chk("11: PROG_STATUS = DONE", ps & 32'h7, 32'h2);
+        chk("11: PROG_STATUS.SAT (x + y overflows)", (ps >> 3) & 1, 1);
+        chk("11: one interrupt", n_irq - i0, 1);
+        chk("11: no sequencer start (lanes only)", n_seq_start - s0, 0);
+        check_c("11a: VADD  x + y",          0,  0, 16, N);
+        check_c("11b: VSUB  x - y",          1, 16, 16, N);
+        check_c("11c: VMUL  x * y (Q15)",    2, 32, 16, N);
+        check_c("11d: VAXPY s*x + y (Q15)",  3, 48, 16, N);
+        if (errors == e0) $display("  PASS  11a-d: VADD VSUB VMUL VAXPY on PE row 0, 4 x 16 rows in %0d cycles", cyc);
+
+        // destination in the memory of a source (shared port) and in place
+        e0 = errors;
+        for (int i = 0; i < 16*N; i++) begin
+            EXP[0][i] = vref(4, 0, 3, DA[i], DB[i]);        // VAXPY integer, s = 3 -> B row 128
+            EXP[1][i] = vref(1, 0, 0, DA[i], DB[i]);        // VADD in place -> A rows 0..15
+        end
+        P = {i_cfg(16, 8, 8),
+             i_sets(3),
+             i_vec(OP_VAXPY, 0, MEM_B, 128, MEM_A, 0, MEM_B, 0),     // destination shares B with y
+             i_mov(MEM_C, 64, MEM_B, 128, 16),
+             i_vec(OP_VADD,  0, MEM_A,   0, MEM_A, 0, MEM_B, 0),     // in place: destination = x
+             i_mov(MEM_C, 96, MEM_A, 0, 16),
+             i_end()};
+        load_prog();
+        run_prog(ps, cyc);
+        chk("11e: PROG_STATUS = DONE", ps & 32'h7, 32'h2);
+        check_c("11e: VAXPY integer, destination in y's memory", 0, 64, 16, N);
+        check_c("11f: VADD in place (destination = x)",          1, 96, 16, N);
+        if (errors == e0) $display("  PASS  11e-f: shared-port and in-place vector ops");
+
+        // throughput: 64 rows, separate memories vs destination sharing a source port
+        P = {i_cfg(64, 8, 8), i_vec(OP_VADD, 0, MEM_C, 0, MEM_A, 0, MEM_B, 0), i_end()};
+        load_prog();
+        run_prog(ps, cyc);
+        chk("11g: PROG_STATUS = DONE", ps & 32'h7, 32'h2);
+        begin
+            int cyc2;
+            P = {i_cfg(64, 8, 8), i_vec(OP_VADD, 0, MEM_B, 256, MEM_A, 0, MEM_B, 0), i_end()};
+            load_prog();
+            run_prog(ps, cyc2);
+            chk("11g: PROG_STATUS = DONE (shared port)", ps & 32'h7, 32'h2);
+            $display("  INFO  11g: 64-row VADD: %0d cycles (separate memories), %0d cycles (destination shares a port)",
+                     cyc, cyc2);
+        end
+
+        // exceptions
+        P = {i_cfg(16, 8, 8), i_vec(OP_VADD, 0, MEM_C, 0, MEM_A, 0, MEM_A, 64), i_end()};
+        expect_fault("11h: x and y in the same memory", EXC_OPERAND, 1);
+        P = {i_cfg(16, 8, 8), i_vec(OP_VADD, F_Q15, MEM_C, 0, MEM_A, 0, MEM_B, 0), i_end()};
+        expect_fault("11i: VADD with the Q15 flag", EXC_OPERAND, 1);
+        P = {i_cfg(16, 8, 8), i_vec(OP_VMUL, F_TA, MEM_C, 0, MEM_A, 0, MEM_B, 0), i_end()};
+        expect_fault("11j: VMUL with a reserved flag", EXC_OPERAND, 1);
+        P = {i_cfg(16, 8, 8), i_vec(OP_VSUB, 0, MEM_S, 0, MEM_A, 0, MEM_B, 0), i_end()};
+        expect_fault("11k: destination in the scalar memory", EXC_OPERAND, 1);
+        P = {i_cfg(64, 64, 8), i_vec(OP_VADD, 0, MEM_C, 8, MEM_A, 0, MEM_B, 0), i_end()};
+        expect_fault("11l: block past the end of C", EXC_SIZE, 1);
+        P = {i_cfg(12, 8, 8), i_vec(OP_VADD, 0, MEM_C, 0, MEM_A, 0, MEM_B, 0), i_end()};
+        expect_fault("11m: M not a multiple of 8", EXC_SIZE, 1);
+        P = {enc(OP_SETS, 1, 0, 0, 5), i_end()};
+        expect_fault("11n: SETS with flags", EXC_OPERAND, 0);
+
+        // ---------------------------------------------------- 12: MMUL -> VADD -> MMUL in one program
+        e0 = errors;
+        make_job(0, 16, 16, 16, 0, 1, 6000, s1);            // EXP[0] = C1 = A * B (Q15)
+        dma_load_ab(0, 16*16, 0, 16*16);
+        for (int i = 0; i < 16*16; i++) EXP[1][i] = vref(1, 0, 0, EXP[0][i], DB[i]);   // C1 + B
+        P = {i_cfg(16, 16, 16),
+             i_mmul(F_Q15, 0, 0, 0),                        // C[0]   = A * B   (row 0 = PEs)
+             i_vec(OP_VADD, 0, MEM_A, 256, MEM_C, 0, MEM_B, 0),   // A[256] = C1 + B (row 0 = lanes)
+             i_mov(MEM_C, 128, MEM_A, 256, 32),
+             i_mmul(F_Q15, 192, 0, 0),                      // C[192] = A * B again (row 0 = PEs)
+             i_end()};
+        load_prog();
+        s0 = n_seq_start;  i0 = n_irq;
+        run_prog(ps, cyc);
+        chk("12: PROG_STATUS = DONE", ps & 32'h7, 32'h2);
+        chk("12: one interrupt", n_irq - i0, 1);
+        chk("12: two sequencer starts", n_seq_start - s0, 2);
+        check_c("12a: MMUL before the vector op",     0,   0, 16, 16);
+        check_c("12b: VADD on the MMUL result",       1, 128, 16, 16);
+        check_c("12c: MMUL after the vector op",      0, 192, 16, 16);
+        if (errors == e0) $display("  PASS  12: PE row 0 switches MMUL -> lanes -> MMUL, %0d cycles", cyc);
 
         if (errors == 0) $display("RESULT: PASS  (%0d checks)", checks);
         else             $display("RESULT: FAIL  (%0d errors / %0d checks)", errors, checks);
