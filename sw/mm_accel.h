@@ -56,12 +56,17 @@
 #define MM_EXC_PC          0x60u
 #define MM_IMEM_DEPTH      0x64u   /* words of instruction memory, 0 = v2   */
 #define MM_PROG_ENTRY      0x68u   /* v2.4: first instruction of RUN        */
+#define MM_EVENT           0x6Cu   /* v2.7: W [7:0] add 1, [15:8] clear; R 8 x 4-bit counters */
+#define MM_SIG_FLAGS       0x70u   /* v2.7: R / W1C, bit n set by SIGNAL n  */
+#define MM_SIG_COUNT       0x74u   /* v2.7: SIGNALs since RUN               */
 #define MM_IMEM            0x400u  /* + 4*i                                 */
 
 #define MM_PS_RUNNING      (1u << 0)
 #define MM_PS_DONE         (1u << 1)
 #define MM_PS_FAULT        (1u << 2)
 #define MM_PS_SAT          (1u << 3)
+#define MM_PS_WAITING      (1u << 4)   /* v2.7: program is in a WAIT      */
+#define MM_PS_DEPTH(ps)    (((ps) >> 5) & 7u)   /* v2.7: loop depth      */
 
 #define MM_ST_BUSY         (1u << 0)
 #define MM_ST_DONE         (1u << 1)

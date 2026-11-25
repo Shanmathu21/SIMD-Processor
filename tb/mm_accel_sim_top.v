@@ -4,6 +4,8 @@
 // v2.2: prog_ctrl sits between ctrl_regs and sequencer / write_back.
 // v2.4: vector_unit (MOV) shares the compute-side BRAM ports through the
 //       sequencer (A, B port B) and write_back (C port A).
+// v2.7: event / signal / loop status between ctrl_regs and prog_ctrl; the
+//       loaders' load_done pulses are WAIT events 6 and 7.
 //
 // Same custom blocks and wiring as scripts/create_mm_bd.tcl, with
 // bram_tdp_model in place of the three Block Memory Generator IPs.
@@ -89,6 +91,12 @@ module mm_accel_sim_top #(
     wire          vu_a_en, vu_a_we, vu_b_en, vu_b_we, vu_c_en, vu_c_we;
     wire [AB-1:0] vu_a_addr, vu_b_addr, vu_c_addr;
     wire [RW-1:0] vu_a_wdata, vu_b_wdata, vu_c_wdata, c_rddata;
+    // events / signals / loops (v2.7)
+    wire [7:0]    ev_inc, ev_clr, sig_clr, sig_flags;
+    wire [31:0]   ev_count;
+    wire [15:0]   sig_count;
+    wire          prog_waiting, load_a_done, load_b_done;
+    wire [2:0]    loop_depth;
     wire          load_a_arm, load_b_arm;
     wire [AB-1:0] load_a_addr, load_b_addr;
     wire [15:0]   rows_a, rows_b;
@@ -131,6 +139,9 @@ module mm_accel_sim_top #(
         .unload_go(unload_go), .unload_addr(unload_addr), .unload_rows(unload_rows),
         .unload_busy(unload_busy),
         .prog_run(prog_run), .prog_abort(prog_abort), .prog_entry(prog_entry),
+        .ev_inc(ev_inc), .ev_clr(ev_clr), .sig_clr(sig_clr), .ev_count(ev_count),
+        .sig_flags(sig_flags), .sig_count(sig_count), .prog_waiting(prog_waiting),
+        .loop_depth(loop_depth),
         .imem_we(imem_we), .imem_waddr(imem_waddr), .imem_wdata(imem_wdata),
         .imem_raddr(imem_raddr), .imem_rdata(imem_rdata),
         .prog_running(prog_running), .prog_done(prog_done), .prog_fault(prog_fault),
@@ -155,7 +166,10 @@ module mm_accel_sim_top #(
         .prog_irq(prog_irq),
         .vu_start(vu_start), .vu_src_mem(vu_src_mem), .vu_src_row(vu_src_row),
         .vu_dst_mem(vu_dst_mem), .vu_dst_row(vu_dst_row), .vu_rows(vu_rows),
-        .vu_busy(vu_busy), .vu_done(vu_done)
+        .vu_busy(vu_busy), .vu_done(vu_done),
+        .ev_inc(ev_inc), .ev_clr(ev_clr), .load_a_done(load_a_done), .load_b_done(load_b_done),
+        .sig_clr(sig_clr), .ev_count(ev_count), .sig_flags(sig_flags), .sig_count(sig_count),
+        .prog_waiting(prog_waiting), .loop_depth(loop_depth)
     );
 
     mm_vector_unit #(.N(N), .DW(DW), .DEPTH(DEPTH)) vector_unit (
@@ -173,7 +187,7 @@ module mm_accel_sim_top #(
 
     mm_axis_loader #(.N(N), .DW(DW), .DEPTH(DEPTH)) stream_loader_a (
         .aclk(aclk), .aresetn(aresetn),
-        .load_arm(load_a_arm), .load_addr(load_a_addr), .rows_loaded(rows_a),
+        .load_arm(load_a_arm), .load_addr(load_a_addr), .rows_loaded(rows_a), .load_done(load_a_done),
         .s_axis_tdata(sa_axis_tdata), .s_axis_tkeep(sa_axis_tkeep), .s_axis_tlast(sa_axis_tlast),
         .s_axis_tvalid(sa_axis_tvalid), .s_axis_tready(sa_axis_tready),
         .bram_clk(aA_clk), .bram_rst(), .bram_en(aA_en), .bram_we(aA_we), .bram_addr(aA_addr),
@@ -182,7 +196,7 @@ module mm_accel_sim_top #(
 
     mm_axis_loader #(.N(N), .DW(DW), .DEPTH(DEPTH)) stream_loader_b (
         .aclk(aclk), .aresetn(aresetn),
-        .load_arm(load_b_arm), .load_addr(load_b_addr), .rows_loaded(rows_b),
+        .load_arm(load_b_arm), .load_addr(load_b_addr), .rows_loaded(rows_b), .load_done(load_b_done),
         .s_axis_tdata(sb_axis_tdata), .s_axis_tkeep(sb_axis_tkeep), .s_axis_tlast(sb_axis_tlast),
         .s_axis_tvalid(sb_axis_tvalid), .s_axis_tready(sb_axis_tready),
         .bram_clk(bA_clk), .bram_rst(), .bram_en(bA_en), .bram_we(bA_we), .bram_addr(bA_addr),

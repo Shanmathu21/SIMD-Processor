@@ -20,6 +20,13 @@
  *   TEST 8  MOV in all six directions (A<->B, A<->C, B<->C)
  *   TEST 9  MOV exceptions (same memory, scalar memory, 0 rows, past the end)
  *   TEST 10 two programs resident in IMEM, started with simd_prog_run_at()
+ *  v2.7 (skipped automatically on older bitstreams):
+ *   TEST 11 LOOP + SIGNAL, the program keeps running
+ *   TEST 12 nested loops (shared end, different ends, 4 levels)
+ *   TEST 13 8 chunks streamed with one RUN: WAIT on the DMA, PP halves, SIGNAL
+ *   TEST 14 WAIT blocks until the ARM sets an event
+ *   TEST 15 exceptions: WAIT timeout, LOOP depth / nesting / count, ABORT in a WAIT
+ * Copy simd_isa.h too: it has the v2.7 instruction macros.
  * ========================================================================== */
 #include <stdio.h>
 #include <stdint.h>
@@ -431,6 +438,121 @@ int main(void)
             simd_prog_result(&r);
             ok = ok && r.pc == 1;
             result("TEST 10 two resident programs, PROG_ENTRY", ok);
+        }
+    }
+
+    /* ================================================================ v2.7: LOOP, WAIT, SIGNAL, PP */
+    if (simd_hw_minor() < 7) {
+        printf("\r\n(bitstream older than v2.7: LOOP / WAIT / SIGNAL tests skipped)\r\n");
+    } else {
+        /* ------------------------------------------------------ TEST 11 */
+        {
+            uint32_t p[] = { I_LOOP(5, 1, 0), I_SIGNAL(0), I_END() };
+            ok = check(simd_prog_load(p, 3), "prog load") && check(simd_prog_run(TMO), "prog run");
+            simd_prog_result(&r);
+            printf("  5 passes: SIG_COUNT %lu, SIG_FLAGS 0x%02lx, %lu cycles\r\n",
+                   (unsigned long)simd_sig_count(), (unsigned long)simd_sig_flags(), (unsigned long)r.cycles);
+            result("TEST 11 LOOP 5 x SIGNAL, program keeps running",
+                   ok && simd_sig_count() == 5 && simd_sig_flags() == 0x01 && r.pc == 2);
+        }
+
+        /* ------------------------------------------------------ TEST 12 */
+        {
+            uint32_t pa[] = { I_LOOP(3, 2, 0), I_LOOP(4, 2, 0), I_SIGNAL(1), I_END() };
+            uint32_t pb[] = { I_LOOP(2, 4, 0), I_SIGNAL(2), I_LOOP(3, 3, 0), I_SIGNAL(3), I_SIGNAL(4), I_END() };
+            uint32_t pc4[] = { I_LOOP(2, 4, 0), I_LOOP(2, 4, 0), I_LOOP(2, 4, 0), I_LOOP(2, 4, 0),
+                               I_SIGNAL(0), I_END() };
+            uint32_t na, nb, nc;
+            ok = check(simd_prog_load(pa, 4), "load") && check(simd_prog_run(TMO), "run");
+            na = simd_sig_count();
+            ok = ok && check(simd_prog_load(pb, 6), "load") && check(simd_prog_run(TMO), "run");
+            nb = simd_sig_count();
+            ok = ok && simd_sig_flags() == 0x1C;
+            ok = ok && check(simd_prog_load(pc4, 6), "load") && check(simd_prog_run(TMO), "run");
+            nc = simd_sig_count();
+            printf("  signals: shared end %lu (12), different ends %lu (10), 4 levels %lu (16)\r\n",
+                   (unsigned long)na, (unsigned long)nb, (unsigned long)nc);
+            result("TEST 12 nested loops", ok && na == 12 && nb == 10 && nc == 16);
+        }
+
+        /* ------------------------------------------------------ TEST 13 */
+        /* 8 chunks streamed through BRAM ping/pong: each pass WAITs for its DMA load
+         * (event 6), C = A * I and a MOV copy use the A / C half of this pass (PP),
+         * SIGNAL frees the half; the ARM loads chunk k after SIGNAL k-2.       */
+        {
+            static int16_t ident[64] __attribute__((aligned(64)));
+            uint32_t p[] = { I_CFG(16, 8, 8),
+                             I_LOOP(8, 5, PP_A | PP_C),
+                             I_WAIT(EV_LOAD_A, 12207),               /* ~100 ms timeout */
+                             I_MMUL(F_PP, 0, 0, 504),                /* C[0|256]   = A[0|256] * I */
+                             I_MOV_PP(MEM_C, 128, MEM_A, 0, 16),     /* C[128|384] <- A[0|256]    */
+                             I_SIGNAL(0),
+                             I_END() };
+            XTime t_s;
+            for (int i = 0; i < 64; i++) ident[i] = (i / 8 == i % 8) ? 1 : 0;
+            for (int k = 0; k < 8; k++)
+                for (int i = 0; i < 128; i++) JA[k][i] = rnd16(32000);
+            ok = check(simd_load(SIMD_MAT_B, ident, 8, 504), "identity -> B") &&
+                 check(simd_prog_load(p, 7), "prog load");
+            simd_event_clear(0xFF);
+            XTime_GetTime(&t0);
+            ok = ok && check(simd_load(SIMD_MAT_A, JA[0], 16, 0), "chunk 0") &&
+                 check(simd_prog_start(), "start") &&
+                 check(simd_load(SIMD_MAT_A, JA[1], 16, 256), "chunk 1");
+            for (int k = 2; k < 8 && ok; k++)
+                ok = check(simd_wait_signal((uint32_t)(k - 1), TMO), "wait SIGNAL") &&
+                     check(simd_load(SIMD_MAT_A, JA[k], 16, (k & 1) * 256), "chunk k");
+            ok = ok && check(simd_wait(SIMD_EV_PROG, TMO), "program end");
+            XTime_GetTime(&t1);
+            t_s = t1 - t0;
+            simd_prog_result(&r);
+            ok = ok && rows_equal("chunk 6 (MMUL)", 0,   16, JA[6]) &&
+                       rows_equal("chunk 7 (MMUL)", 256, 16, JA[7]) &&
+                       rows_equal("chunk 6 (MOV)",  128, 16, JA[6]) &&
+                       rows_equal("chunk 7 (MOV)",  384, 16, JA[7]);
+            printf("  8 chunks in %.2f us (one RUN, %lu SIGNALs, %lu PL cycles), event 6 left: %lu\r\n",
+                   us(t_s), (unsigned long)simd_sig_count(), (unsigned long)r.cycles,
+                   (unsigned long)((simd_event_counts() >> 24) & 0xF));
+            result("TEST 13 stream: WAIT on DMA, PP halves, SIGNAL",
+                   ok && simd_sig_count() == 8 && ((simd_event_counts() >> 24) & 0xF) == 0);
+        }
+
+        /* ------------------------------------------------------ TEST 14 */
+        {
+            uint32_t p[] = { I_WAIT(5, 0), I_SIGNAL(7), I_END() };
+            uint32_t ps;
+            simd_event_clear(0xFF);
+            ok = check(simd_prog_load(p, 3), "prog load") && check(simd_prog_start(), "start");
+            XTime_GetTime(&t0);
+            do XTime_GetTime(&t1); while (us(t1 - t0) < 20.0);
+            ps = mm_rd(MM_PROG_STATUS);
+            ok = ok && (ps & MM_PS_RUNNING) && (ps & MM_PS_WAITING) && simd_sig_count() == 0;
+            simd_event_set(1u << 5);                             /* the ARM's event */
+            ok = ok && check(simd_wait(SIMD_EV_PROG, TMO), "program end") && simd_sig_flags() == 0x80;
+            result("TEST 14 WAIT blocks until the ARM sets event 5", ok);
+        }
+
+        /* ------------------------------------------------------ TEST 15 */
+        {
+            uint32_t p_tmo[]  = { I_WAIT(4, 1), I_END() };
+            uint32_t p_deep[] = { I_LOOP(2, 5, 0), I_LOOP(2, 5, 0), I_LOOP(2, 5, 0), I_LOOP(2, 5, 0),
+                                  I_LOOP(2, 5, 0), I_SIGNAL(0), I_END() };
+            uint32_t p_zero[] = { I_LOOP(0, 1, 0), I_SIGNAL(0), I_END() };
+            uint32_t p_nest[] = { I_LOOP(2, 2, 0), I_LOOP(2, 3, 0), I_SIGNAL(0), I_SIGNAL(1), I_END() };
+            uint32_t p_wait[] = { I_WAIT(3, 0), I_END() };
+            simd_event_clear(0xFF);
+            expect_fault("TEST 15a WAIT timeout -> TIMEOUT @0",          p_tmo,  2, EXC_TIMEOUT, 0);
+            expect_fault("TEST 15b fifth nested LOOP -> LOOP @4",        p_deep, 7, EXC_LOOP,    4);
+            expect_fault("TEST 15c LOOP count 0 -> SIZE @0",             p_zero, 3, EXC_SIZE,    0);
+            expect_fault("TEST 15d inner loop past outer end -> LOOP @1", p_nest, 5, EXC_LOOP,    1);
+            ok = check(simd_prog_load(p_wait, 2), "prog load") && check(simd_prog_start(), "start");
+            XTime_GetTime(&t0);
+            do XTime_GetTime(&t1); while (us(t1 - t0) < 20.0);
+            simd_prog_abort();
+            err = simd_wait(SIMD_EV_PROG, TMO);
+            simd_prog_result(&r);
+            result("TEST 15e ABORT during a WAIT -> ABORT @0",
+                   ok && err == SIMD_E_FAULT && r.cause == EXC_ABORT && r.exc_pc == 0);
         }
     }
 
