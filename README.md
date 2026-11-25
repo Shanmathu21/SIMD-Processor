@@ -16,7 +16,7 @@ but rebuilt for speed and simplicity.
 
 v1 (Cannon dataflow, one DMA, 100 MHz), tested on the board, is kept as the Git tag [`v1`](../../tree/v1).
 
-> **Status:** v2 passes every simulation testbench and synthesizes without errors. Implementation, bitstream and board tests are still to do, so there is no prebuilt `.xsa` yet (the v1 one does not match this design). For a design already proven on the board, use tag `v1`.
+> **Status:** v2 passes every simulation testbench, meets timing at 125 MHz and passes every test on the board (see Board results). A prebuilt hardware file is in [`hw/mm_system.xsa`](hw/mm_system.xsa) (bitstream included, original Zybo).
 
 ## Data path
 
@@ -150,22 +150,44 @@ Cycle counts from the system test:
 pipeline, which bigger sizes hide. At 125 MHz, 64×64×64 compute takes
 **33.0 µs** (v1: 48.1 µs at 100 MHz).
 
-## Synthesis (before implementation)
-Sum of the separately synthesized blocks: about **11.9k LUTs (68%)**, **19.1k
-flip-flops (54%)**, **64 DSP48 (80%)** of the xc7z010. The HP0 SmartConnect alone
-is about 3.5k LUTs; it can be swapped for an AXI Interconnect if space or timing
-gets tight.
+## Board results (original Zybo, measured with `sw/main.c` and `sw/lms/lms_test.c`, -O2)
 
-## Board results
-Not measured yet (implementation and bitstream still to run). The v1 baseline on
-the board, for comparison:
+All tests pass on the board: `test_8x8` 4/4, 64×64×64 0 of 4,096 values wrong,
+ping/pong 8 jobs correct, LMS bit-exact with the ARM and Python models.
 
-| v1 on the board | Time |
-|---|---|
-| 64×64×64, compute | 48.1 µs |
-| 64×64×64, total with DMA in/out | 94.1 µs |
-| 64×64×64, ARM only (-O2) | 1,834.6 µs (accelerator 19.5× faster) |
-| Block LMS P=8, L=64, per block | 66.0 µs (ARM alone 9.7 µs) |
+| | v1 (100 MHz, 1 DMA) | **v2 (125 MHz, 2 DMAs)** | Gain |
+|---|---|---|---|
+| Load A + B, 64×64 each | one after the other | **10.2 µs** (19.2 µs one after the other) | 1.9× faster loading |
+| Compute 64×64×64 | 48.1 µs (4,813 cycles) | **34.8 µs** (4,123 cycles, 99.3% PE use) | 1.38× |
+| Unload C, 64×64 | — | 14.3 µs | |
+| **Total 64×64×64** (load + compute + unload) | 94.1 µs | **59.4 µs** | **1.59×** |
+| ARM alone, 64×64×64 (-O2) | 1,834.6 µs | 2,040.5 µs | |
+| **Accelerator vs ARM** | 19.5× | **34.4×** | |
+| 8 jobs of 32×32×64, per job, no overlap | — | 20.9 µs | |
+| 8 jobs of 32×32×64, per job, **ping/pong overlap** | — | **11.8 µs** (compute alone 8.4 µs) | 1.77× |
+| Block LMS P=8, L=64, per block | 66.0 µs | **51.6 µs** (ARM alone 10.2 µs) | 1.28× |
+
+For small problems such as this LMS the ARM is still faster: most of the time is
+the ARM starting DMA transfers and writing registers between the three small
+multiplies. That is what the planned instruction memory / decoder (and an
+on-chip path from Matrix C back to A/B) would remove.
+
+## Implementation (Vivado 2020.1, xc7z010clg400-1)
+
+| | v1 | **v2** |
+|---|---|---|
+| Clock | 100 MHz | **125 MHz** |
+| Worst setup slack (WNS) | +0.192 ns | **+0.371 ns** |
+| Worst hold slack (WHS) | +0.017 ns | +0.010 ns |
+| Slice LUTs | 11,240 (64%) | **10,442 (59%)** |
+| LUT as memory | 2,377 | **1,174** |
+| Registers | 11,558 (33%) | 17,677 (50%) |
+| BRAM tiles | 17 | 19.5 |
+| DSP48 | 64 (80%) | 64 (80%) |
+
+v2 runs 25% faster and still uses fewer LUTs: removing the per-PE LUTRAM and the
+Cannon shift logic saves more than the second DMA, transpose and shadow
+registers cost (those are mostly flip-flops).
 
 ## Problems already solved (from v1)
 - **Board model:** the lab boards are the original Zybo (JTAG cable "Digilent Zybo",
