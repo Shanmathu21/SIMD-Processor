@@ -1,7 +1,7 @@
 /* ==========================================================================
  * test_vec.c - v2.5 board test: vector instructions on PE row 0
  *
- * Needs the v2.5 bitstream. Vitis: put THIS file, simd_drv.c, simd_drv.h,
+ * Needs the v2.5 or v2.7 bitstream. Vitis: put THIS file, simd_drv.c, simd_drv.h,
  * simd_isa.h and mm_accel.h in src/ (no other main()). -O2, UART 115200.
  *
  * For VADD, VSUB, VMUL (Q15) and VAXPY (Q15, s = SETS) on two sizes
@@ -100,7 +100,12 @@ int main(void)
 
     printf("\r\n===== v2.5: vector instructions on PE row 0 =====\r\n");
     if ((e = simd_init()) != SIMD_OK) { printf("simd_init: %s\r\n", simd_strerror(e)); return 1; }
-    printf("HWCFG 0x%08lx (expect 0x007d0205)\r\n", (unsigned long)mm_rd(MM_HWCFG));
+    printf("HWCFG 0x%08lx (expect 0x007d0205 for v2.5, 0x007d0207 for v2.7)\r\n",
+           (unsigned long)mm_rd(MM_HWCFG));
+    if (simd_hw_minor() < 5) {                     /* feature level 5 = lanes, 7 = lanes + loops */
+        printf("needs the v2.5 or v2.7 bitstream (vector lanes)\r\n");
+        return 1;
+    }
 
     for (int i = 0; i < MAXV; i++) {
         X[i] = (int16_t)((i * 37 % 40001) - 20000);
