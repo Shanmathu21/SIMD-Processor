@@ -1,0 +1,114 @@
+
+****** xsim v2020.1 (64-bit)
+  **** SW Build 2902540 on Wed May 27 19:54:49 MDT 2020
+  **** IP Build 2902112 on Wed May 27 22:43:36 MDT 2020
+    ** Copyright 1986-2020 Xilinx, Inc. All Rights Reserved.
+
+source xsim.dir/s_tb_mm_prog_system/xsim_script.tcl
+# xsim {s_tb_mm_prog_system} -autoloadwcfg -runall
+Vivado Simulator 2020.1
+Time resolution is 1 ps
+run -all
+=== tb_mm_prog_system v2.2 : programs in the instruction memory ===
+  PASS             1: CFG + MMUL + END, 16x16x16 Q15 C bit-exact (32 rows)
+  PASS  1: single-MMUL program, 104 cycles
+  PASS                              2a: 24x16x32 Q15 C bit-exact (48 rows)
+  PASS                           2b: 16x24x8 Q15, TA C bit-exact (48 rows)
+  PASS                  2c: 8x8x8 integer, saturates C bit-exact (8 rows)
+  PASS  2: 3-MMUL program, 364 cycles, SAT=1
+  PASS                       3: 64x64x64 Q15 program C bit-exact (512 rows)
+  PASS  3: 64x64x64 program 4136 cycles (register mode ~4123)
+  PASS   4a: illegal opcode (MTRANS not implemented) cause 1 at pc 1
+  PASS                      4b: TRAP (all-zero word) cause 1 at pc 1
+  PASS                  4c: size not a multiple of 8 cause 3 at pc 1
+  PASS                                    4d: size 0 cause 3 at pc 1
+  PASS         4e: C does not fit (64x64 from row 8) cause 3 at pc 1
+  PASS                   4f: operand in wrong memory cause 2 at pc 1
+  PASS                     4g: reserved flag ACC set cause 2 at pc 1
+  PASS                            4h: CFG with flags cause 2 at pc 1
+  PASS                     4i: no END -> PC overflow cause 4 at pc 63
+  PASS                  4j: ABORT during a 64^3 MMUL cause 5 at pc 2, no extra START
+  PASS         5: register-mode START after programs C bit-exact (32 rows)
+  PASS  5: register mode unchanged
+  PASS                                6a: C1 = A * B C bit-exact (32 rows)
+  PASS          6b: C2 = A * C1, C1 moved C->B in PL C bit-exact (32 rows)
+  PASS  6: MMUL -> MOV -> MMUL chain, 244 cycles
+  PASS                                7a: A->B->A->C C bit-exact (16 rows)
+  PASS                             7b: ... ->C->B->C C bit-exact (16 rows)
+  PASS                             7c: ... ->C->A->C C bit-exact (16 rows)
+  PASS  7: MOV A<->B, A<->C, B<->C, 7 MOVs of 16 rows in 177 cycles
+  PASS                            8: 512 rows A -> C C bit-exact (512 rows)
+  PASS  8: 512-row MOV in 523 cycles (1.021 clocks / row)
+  PASS                  9a: MOV C -> C (same memory) cause 2 at pc 1
+  PASS                  9b: MOV to the scalar memory cause 2 at pc 1
+  PASS                            9c: MOV with flags cause 2 at pc 1
+  PASS                            9d: MOV of 0 slots cause 3 at pc 1
+  PASS                  9e: destination past the end cause 3 at pc 1
+  PASS                       9f: source past the end cause 3 at pc 1
+  PASS                        9g: more than 64 slots cause 3 at pc 1
+  PASS                   10: program at entry 20 ran C bit-exact (16 rows)
+  PASS               10: PROG_ENTRY = 64 -> PC fault cause 4 at pc 64
+  PASS  10: two resident programs, PROG_ENTRY
+  PASS                              11a: VADD  x + y C bit-exact (16 rows)
+  PASS                              11b: VSUB  x - y C bit-exact (16 rows)
+  PASS                        11c: VMUL  x * y (Q15) C bit-exact (16 rows)
+  PASS                      11d: VAXPY s*x + y (Q15) C bit-exact (16 rows)
+  PASS  11a-d: VADD VSUB VMUL VAXPY on PE row 0, 4 x 16 rows in 136 cycles
+  PASS  11e: VAXPY integer, destination in y's memory C bit-exact (16 rows)
+  PASS          11f: VADD in place (destination = x) C bit-exact (16 rows)
+  PASS  11e-f: shared-port and in-place vector ops
+  INFO  11g: 64-row VADD: 85 cycles (separate memories), 141 cycles (destination shares a port)
+  PASS               11h: x and y in the same memory cause 2 at pc 1
+  PASS                   11i: VADD with the Q15 flag cause 2 at pc 1
+  PASS                11j: VMUL with a reserved flag cause 2 at pc 1
+  PASS         11k: destination in the scalar memory cause 2 at pc 1
+  PASS                  11l: block past the end of C cause 3 at pc 1
+  PASS                    11m: M not a multiple of 8 cause 3 at pc 1
+  PASS                          11n: SETS with flags cause 2 at pc 0
+  PASS                12a: MMUL before the vector op C bit-exact (32 rows)
+  PASS                  12b: VADD on the MMUL result C bit-exact (32 rows)
+  PASS                 12c: MMUL after the vector op C bit-exact (32 rows)
+  PASS  12: PE row 0 switches MMUL -> lanes -> MMUL, 292 cycles
+  PASS  13: LOOP 5 x SIGNAL, program kept running, 20 cycles
+  PASS  14: nested loops (shared end, different ends, 4 levels)
+  PASS                  15a: chunk 2, MMUL into C[0] C bit-exact (16 rows)
+  PASS                15b: chunk 3, MMUL into C[256] C bit-exact (16 rows)
+  PASS                 15c: chunk 2, MOV into C[128] C bit-exact (16 rows)
+  PASS                 15d: chunk 3, MOV into C[384] C bit-exact (16 rows)
+  PASS  15: 4-chunk stream, WAIT on DMA, PP halves, 336 cycles
+  PASS  16: WAIT blocks until the event, events are counters
+  PASS               17a: WAIT timeout (1024 clocks) cause 7 at pc 0
+  PASS                        17b: fifth nested LOOP cause 6 at pc 4
+  PASS                             17c: LOOP count 0 cause 3 at pc 0
+  PASS              17d: LOOP end not after the LOOP cause 2 at pc 1
+  PASS          17e: inner loop ends after the outer cause 6 at pc 1
+  PASS                         17f: WAIT for event 9 cause 2 at pc 0
+  PASS                      17g: ABORT during a WAIT cause 5 at pc 0
+  PASS           18a: chunk 2 + y, even pass -> C[0] C bit-exact (16 rows)
+  PASS          18b: chunk 3 + y, odd pass -> C[256] C bit-exact (16 rows)
+  PASS  18: VADD with PP in a 4-chunk stream, 203 cycles
+  PASS                              19a: VSHIFT by 0 C bit-exact (8 rows)
+  PASS                              19a: VSHIFT by 1 C bit-exact (8 rows)
+  PASS                              19a: VSHIFT by 7 C bit-exact (8 rows)
+  PASS                              19a: VSHIFT by 8 C bit-exact (8 rows)
+  INFO  19a: 4 x VSHIFT of 8 rows (k = 0, 1, 7, 8): 83 cycles
+  PASS                  19b: VSHIFT by 3 from row 64 C bit-exact (8 rows)
+  PASS                  19b: VSHIFT by 9 from row 64 C bit-exact (8 rows)
+  PASS                 19b: VSHIFT by 15 from row 64 C bit-exact (8 rows)
+  PASS                 19b: VSHIFT by 37 from row 64 C bit-exact (8 rows)
+  PASS                19c: 64-row VSHIFT by 5 into B C bit-exact (64 rows)
+  PASS      19d: VSHIFT PP, even pass A[0]   -> C[0] C bit-exact (8 rows)
+  PASS    19d: VSHIFT PP, odd pass  A[256] -> C[256] C bit-exact (8 rows)
+  PASS       19e: VSHIFT source = destination memory cause 2 at pc 1
+  PASS            19f: VSHIFT into the scalar memory cause 2 at pc 1
+  PASS              19g: VSHIFT with a reserved flag cause 2 at pc 1
+  PASS           19h: VSHIFT reads past the end of A cause 3 at pc 1
+  PASS           19i: VSHIFT k = 8 past the end of A cause 3 at pc 1
+  PASS  19: VSHIFT
+  PASS    20a: weights after 3 blocks (C rows 384..) C bit-exact (16 rows)
+  PASS      20b: last block Re/Im y - d (C rows 0..) C bit-exact (32 rows)
+  PASS  20: beamformer stream, 3 blocks x 8 beams, 1991 cycles
+RESULT: PASS  (14713 checks)
+$finish called at time : 250008 ns : File "tb/tb_mm_prog_system.sv" Line 1054
+exit
+INFO: [Common 17-206] Exiting xsim at Thu Nov 26 09:08:18 2026...

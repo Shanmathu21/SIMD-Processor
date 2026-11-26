@@ -1,0 +1,29 @@
+
+****** xsim v2020.1 (64-bit)
+  **** SW Build 2902540 on Wed May 27 19:54:49 MDT 2020
+  **** IP Build 2902112 on Wed May 27 22:43:36 MDT 2020
+    ** Copyright 1986-2020 Xilinx, Inc. All Rights Reserved.
+
+source xsim.dir/s_tb_mm_accel_system/xsim_script.tcl
+# xsim {s_tb_mm_accel_system} -autoloadwcfg -runall
+Vivado Simulator 2020.1
+Time resolution is 1 ps
+run -all
+=== tb_mm_accel_system v2 : 2 DMAs -> BRAM -> transpose -> outer-product PEs -> BRAM -> DMA ===
+  PASS  INFO register 0x4d080200
+  PASS  HWCFG register 0x007d0208 (125 MHz, version 2.7)
+  PASS                            8x8x8  Q15 8x8x8    35 cycles  PE use  22.9%
+  PASS                         16x16x16  Q15 16x16x16    91 cycles  PE use  70.3%
+  PASS                non-square 24x16, K=32 24x16x32   219 cycles  PE use  87.7%
+  PASS                 non-square 16x24, K=8 16x24x8    75 cycles  PE use  64.0%
+  PASS              TA flag: A stored as A^T 16x24x8    75 cycles  PE use  64.0%
+  PASS                         TA flag, K=40 24x8x40   147 cycles  PE use  81.6%
+  PASS    BRAM pong half (bases 256/256/300) 16x16x16    91 cycles  PE use  70.3%
+  PASS           raw integer mode, saturates 8x8x8    35 cycles  PE use  22.9%
+  PASS                  64x64x64 (full BRAM) 64x64x64  4123 cycles  PE use  99.3%
+  PASS      ping/pong: load + unload overlap 2 x 32x32x32, 539 + 539 cycles, 9592 ns start-to-done
+  PASS  DIM_M = 12 refused with ERR + IRQ
+RESULT: PASS  (9199 checks)
+$finish called at time : 99456 ns : File "tb/tb_mm_accel_system.sv" Line 270
+exit
+INFO: [Common 17-206] Exiting xsim at Thu Nov 26 09:08:04 2026...

@@ -1,0 +1,19 @@
+
+****** xsim v2020.1 (64-bit)
+  **** SW Build 2902540 on Wed May 27 19:54:49 MDT 2020
+  **** IP Build 2902112 on Wed May 27 22:43:36 MDT 2020
+    ** Copyright 1986-2020 Xilinx, Inc. All Rights Reserved.
+
+source xsim.dir/s_tb_mm_transpose_feed/xsim_script.tcl
+# xsim {s_tb_mm_transpose_feed} -autoloadwcfg -runall
+Vivado Simulator 2020.1
+Time resolution is 1 ps
+run -all
+=== tb_mm_transpose_feed : A rows -> A columns, B and flags aligned ===
+  PASS  ta=0: 5 blocks back to back, transposed, double buffer (40 columns)
+  PASS  ta=1: A rows passed straight through (40 columns)
+  PASS  ta=0 again after ta=1 (40 columns)
+RESULT: PASS  (363 checks)
+$finish called at time : 1389 ns : File "tb/tb_mm_transpose_feed.sv" Line 100
+exit
+INFO: [Common 17-206] Exiting xsim at Thu Nov 26 09:07:04 2026...

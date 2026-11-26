@@ -1,0 +1,21 @@
+
+****** xsim v2020.1 (64-bit)
+  **** SW Build 2902540 on Wed May 27 19:54:49 MDT 2020
+  **** IP Build 2902112 on Wed May 27 22:43:36 MDT 2020
+    ** Copyright 1986-2020 Xilinx, Inc. All Rights Reserved.
+
+source xsim.dir/s_tb_mm_writeback/xsim_script.tcl
+# xsim {s_tb_mm_writeback} -autoloadwcfg -runall
+Vivado Simulator 2020.1
+Time resolution is 1 ps
+run -all
+=== tb_mm_writeback : round / shift / saturate -> BRAM C ===
+  PASS  Q15 round half up (+/-0.5, +/-1.5)
+  PASS  Q15 full range, top BRAM row
+  PASS  Q15 saturation +/- (sets sat)
+  PASS  start clears sat
+  PASS  raw mode (no shift) saturate
+RESULT: PASS  (44 checks)
+$finish called at time : 250 ns : File "tb/tb_mm_writeback.sv" Line 112
+exit
+INFO: [Common 17-206] Exiting xsim at Thu Nov 26 09:07:23 2026...

@@ -1,0 +1,18 @@
+
+===== matrix-multiply accelerator v2: performance test =====
+hardware version 2, PL clock 125 MHz
+ARM only, 64x64x64        :   2064.49 us
+
+PART 1: 64x64x64, time of each step
+  load A then B (1 DMA)   :     19.04 us
+  load A + B together     :     10.36 us   (2 DMAs, HP0 + HP2)
+  compute                 :     34.86 us   (4123 cycles at 125 MHz, 99.3% PE use)
+  unload C                :     14.18 us
+  total (parallel load)   :     59.40 us   -> PASS, 0 of 4096 values wrong
+
+PART 2: 8 multiplies of 32x32x64 in a row
+  without overlap         :    167.00 us  (  20.88 us per job)  PASS
+  with ping/pong overlap  :     94.12 us  (  11.77 us per job)  PASS
+  compute only, per job   :      8.41 us  (1051 cycles)
+
+===== done =====

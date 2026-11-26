@@ -1,0 +1,236 @@
+
+===== Adaptive beamforming: complex Block-LMS, 8 antennas, 1 beam(s) =====
+block 32 snapshots x 150 blocks, mu = 0.141449, 2048 bytes per block (8 antennas I/Q + pilots)
+HWCFG 0x007d0208
+@BF,ant=8,beams=1,lc=32,blocks=150,mu_q15=4635,hwcfg=0x007d0208
+ARM reference vs Python model: PASS (bit-exact)
+
+(a) program for one block (16 words):
+   0  20200818  CFG    M=32 N=8 K=24
+   1  a3800040  MMUL   C[0] = A[0] * B[0] Q15 TA
+   2  a3840442  MMUL   C[32] = A[32] * B[16] Q15 TA
+   3  40458008  MOV    B[40] <- C[0], 64 rows
+   4  20100820  CFG    M=16 N=8 K=32
+   5  a1a00445  MMUL   C[256] = A[32] * B[40] Q15
+   6  a1a20449  MMUL   C[272] = A[32] * B[72] Q15
+   7  4051a004  MOV    B[136] <- C[256], 32 rows
+   8  20100840  CFG    M=16 N=8 K=64
+   9  a1b0104d  MMUL   C[384] = A[128] * B[104] Q15
+  10  4041b002  MOV    B[8] <- C[384], 16 rows
+  11  20080808  CFG    M=8 N=8 K=8
+  12  604330b0  VSUB   B[24] = A[384] - C[384]
+  13  404db002  MOV    B[104] <- C[384], 16 rows
+  14  404fb002  MOV    B[120] <- C[384], 16 rows
+  15  10000000  END
+
+block   error power / pilot power (dB) per beam          hw == ARM
+    0     0.0   yes
+    1    -0.7   yes
+    2    -1.6   yes
+   10    -8.0   yes
+   20   -16.0   yes
+   30   -23.4   yes
+   40   -29.7   yes
+   50   -27.2   yes
+   60   -27.4   yes
+   70   -29.2   yes
+   80   -29.4   yes
+   90   -29.0   yes
+  100   -27.7   yes
+  110   -28.0   yes
+  120   -30.6   yes
+  130   -27.9   yes
+  140   -29.3   yes
+  149   -28.3   yes
+(a) per block vs ARM: PASS (0 of 150 blocks differ)
+
+(b) stream program (19 words, ONE RUN for 150 blocks):
+   0  c1961100  LOOP   150 times, body to 17, ping/pong A
+   1  d0062faf  WAIT   event 6 (DMA into A), timeout 12207 x 1024 clocks
+   2  20200818  CFG    M=32 N=8 K=24
+   3  ab800040  MMUL   C[0] = A[0] * B[0] Q15 TA PP
+   4  ab840442  MMUL   C[32] = A[32] * B[16] Q15 TA PP
+   5  40458008  MOV    B[40] <- C[0], 64 rows
+   6  20100820  CFG    M=16 N=8 K=32
+   7  a9a00445  MMUL   C[256] = A[32] * B[40] Q15 PP
+   8  a9a20449  MMUL   C[272] = A[32] * B[72] Q15 PP
+   9  e0000000  SIGNAL 0
+  10  4051a004  MOV    B[136] <- C[256], 32 rows
+  11  20100840  CFG    M=16 N=8 K=64
+  12  a1b0104d  MMUL   C[384] = A[128] * B[104] Q15
+  13  4041b002  MOV    B[8] <- C[384], 16 rows
+  14  20080808  CFG    M=8 N=8 K=8
+  15  604330b0  VSUB   B[24] = A[384] - C[384]
+  16  404db002  MOV    B[104] <- C[384], 16 rows
+  17  404fb002  MOV    B[120] <- C[384], 16 rows
+  18  10000000  END
+(b) stream: 150 SIGNALs, final W vs ARM: PASS
+
+final weights (stream) vs Python model: PASS (bit-exact)
+beam  antenna weights w_m = re + j im (Q15 / 32768)
+   0  +0.489-0.001j +0.417+0.253j +0.224+0.430j -0.032+0.484j -0.276+0.398j -0.443+0.198j -0.485-0.062j -0.379-0.306j
+
+Response of each beam toward each source (dB, relative to its own user)
+beam  user0   +10  jammer   +25   SINR in -> out (dB)
+   0           0.0         -60.2    -10.0 ->  29.0
+
+per block (32 snapshots, 1 beam(s))   time      vs ARM   interrupts   PL cycles
+ARM only                             19.89 us   1.00x
+(a) program per block, r/w read      25.27 us    0.79x      4.0          850
+(b) stream, one RUN                   6.89 us    2.89x      2.0          854 (incl. WAIT)
+PL compute per block: 850 cycles = 6.80 us at 125 MHz (from (a))
+@MSE,0,0.000
+@MSE,1,-0.730
+@MSE,2,-1.628
+@MSE,3,-2.620
+@MSE,4,-3.267
+@MSE,5,-3.801
+@MSE,6,-4.895
+@MSE,7,-5.931
+@MSE,8,-6.971
+@MSE,9,-6.618
+@MSE,10,-7.967
+@MSE,11,-9.249
+@MSE,12,-10.090
+@MSE,13,-10.791
+@MSE,14,-11.763
+@MSE,15,-12.569
+@MSE,16,-13.501
+@MSE,17,-14.065
+@MSE,18,-14.903
+@MSE,19,-15.470
+@MSE,20,-16.020
+@MSE,21,-17.093
+@MSE,22,-18.251
+@MSE,23,-17.889
+@MSE,24,-19.635
+@MSE,25,-20.259
+@MSE,26,-21.357
+@MSE,27,-21.299
+@MSE,28,-22.278
+@MSE,29,-22.811
+@MSE,30,-23.360
+@MSE,31,-23.714
+@MSE,32,-25.268
+@MSE,33,-25.875
+@MSE,34,-25.361
+@MSE,35,-25.353
+@MSE,36,-26.112
+@MSE,37,-26.337
+@MSE,38,-27.271
+@MSE,39,-28.149
+@MSE,40,-29.739
+@MSE,41,-28.017
+@MSE,42,-27.912
+@MSE,43,-27.274
+@MSE,44,-27.643
+@MSE,45,-29.439
+@MSE,46,-29.505
+@MSE,47,-29.080
+@MSE,48,-29.052
+@MSE,49,-27.474
+@MSE,50,-27.183
+@MSE,51,-28.033
+@MSE,52,-28.226
+@MSE,53,-29.516
+@MSE,54,-29.428
+@MSE,55,-27.892
+@MSE,56,-28.324
+@MSE,57,-28.295
+@MSE,58,-28.167
+@MSE,59,-28.944
+@MSE,60,-27.376
+@MSE,61,-29.180
+@MSE,62,-30.343
+@MSE,63,-28.829
+@MSE,64,-29.174
+@MSE,65,-27.271
+@MSE,66,-28.811
+@MSE,67,-28.236
+@MSE,68,-28.314
+@MSE,69,-29.225
+@MSE,70,-29.178
+@MSE,71,-28.410
+@MSE,72,-28.232
+@MSE,73,-29.443
+@MSE,74,-28.735
+@MSE,75,-29.418
+@MSE,76,-28.856
+@MSE,77,-27.985
+@MSE,78,-28.874
+@MSE,79,-30.220
+@MSE,80,-29.367
+@MSE,81,-27.782
+@MSE,82,-28.818
+@MSE,83,-29.143
+@MSE,84,-27.740
+@MSE,85,-27.574
+@MSE,86,-26.217
+@MSE,87,-29.832
+@MSE,88,-29.367
+@MSE,89,-30.421
+@MSE,90,-29.003
+@MSE,91,-28.700
+@MSE,92,-29.788
+@MSE,93,-28.969
+@MSE,94,-29.218
+@MSE,95,-29.108
+@MSE,96,-28.713
+@MSE,97,-28.591
+@MSE,98,-28.405
+@MSE,99,-27.905
+@MSE,100,-27.698
+@MSE,101,-29.147
+@MSE,102,-28.847
+@MSE,103,-28.707
+@MSE,104,-29.920
+@MSE,105,-29.474
+@MSE,106,-29.844
+@MSE,107,-28.219
+@MSE,108,-30.326
+@MSE,109,-30.212
+@MSE,110,-28.040
+@MSE,111,-28.475
+@MSE,112,-28.136
+@MSE,113,-28.569
+@MSE,114,-28.183
+@MSE,115,-30.732
+@MSE,116,-28.654
+@MSE,117,-28.785
+@MSE,118,-29.182
+@MSE,119,-28.430
+@MSE,120,-30.564
+@MSE,121,-28.680
+@MSE,122,-28.745
+@MSE,123,-29.084
+@MSE,124,-27.467
+@MSE,125,-28.139
+@MSE,126,-28.915
+@MSE,127,-27.740
+@MSE,128,-28.675
+@MSE,129,-28.650
+@MSE,130,-27.922
+@MSE,131,-28.015
+@MSE,132,-28.529
+@MSE,133,-29.743
+@MSE,134,-29.298
+@MSE,135,-27.009
+@MSE,136,-29.373
+@MSE,137,-29.337
+@MSE,138,-28.394
+@MSE,139,-28.315
+@MSE,140,-29.264
+@MSE,141,-28.578
+@MSE,142,-27.782
+@MSE,143,-29.293
+@MSE,144,-28.681
+@MSE,145,-28.637
+@MSE,146,-27.587
+@MSE,147,-28.234
+@MSE,148,-29.089
+@MSE,149,-28.296
+@W,0,16029,-19,13679,8298,7335,14076,-1043,15860,-9048,13039,-14521,6488,-15880,-2022,-12431,-10033
+@T,arm_us=19.891,block_us=25.266,stream_us=6.891,block_cycles=850,stream_cycles=854
+@CHECK,per_block=PASS,stream=PASS,python=PASS
+@END
+===== done =====

@@ -1,0 +1,50 @@
+
+===== v2.2: programs in the instruction memory =====
+instruction memory: 64 words, PL clock 125 MHz
+
+TEST 1  CFG + MMUL + END (16x16x16 Q15)            PASS
+  3 multiplies in 364 cycles, interrupts: program 1, done 0, SAT 1
+TEST 2  3 MMULs, one interrupt, all bit-exact      PASS
+  register mode 4123 cycles, program 4136 cycles (+13 for fetch/decode/check)
+TEST 3  64x64x64 program == ARM (bit-exact)        PASS
+TEST 4a illegal opcode (MTRANS)-> ILLEGAL @1       PASS
+TEST 4b zero word -> TRAP / ILLEGAL @1             PASS
+TEST 4c M = 12 -> SIZE @1                          PASS
+TEST 4d 64x64 C from row 8 -> SIZE @1              PASS
+TEST 4e destination in Matrix A -> OPERAND         PASS
+TEST 4f reserved flag ACC -> OPERAND @1            PASS
+TEST 4g no END -> PC overflow                      PASS
+  aborted at pc 5 after 4 of 20 multiplies, 16528 cycles
+TEST 4h ABORT during a long program                PASS
+  8 x 16x16x16: register mode 29.81 us (8 interrupts), program 8.99 us (1 interrupt)
+TEST 5  8 multiplies: program == register mode     PASS
+TEST 6  register mode after programs               PASS
+  C2 = A*(A*B): register mode + DMA round trip 15.73 us, program with MOV 4.38 us (244 cycles)
+TEST 7  MMUL -> MOV C->B -> MMUL, bit-exact        PASS
+  7 MOVs of 16 rows: 177 cycles
+TEST 8  MOV in all six directions                  PASS
+TEST 9a MOV C -> C -> OPERAND @1                   PASS
+TEST 9b MOV to scalar memory -> OPERAND            PASS
+TEST 9c MOV of 0 rows -> SIZE @1                   PASS
+TEST 9d MOV past the end -> SIZE @1                PASS
+TEST 10 two resident programs, PROG_ENTRY          PASS
+  5 passes: SIG_COUNT 5, SIG_FLAGS 0x01, 20 cycles
+TEST 11 LOOP 5 x SIGNAL, program keeps running     PASS
+  signals: shared end 12 (12), different ends 10 (10), 4 levels 16 (16)
+TEST 12 nested loops                               PASS
+  8 chunks in 39.22 us (one RUN, 8 SIGNALs, 4059 PL cycles), event 6 left: 0
+TEST 13 stream: WAIT on DMA, PP halves, SIGNAL     PASS
+TEST 14 WAIT blocks until the ARM sets event 5     PASS
+TEST 15a WAIT timeout -> TIMEOUT @0                PASS
+TEST 15b fifth nested LOOP -> LOOP @4              PASS
+TEST 15c LOOP count 0 -> SIZE @0                   PASS
+TEST 15d inner loop past outer end -> LOOP @1      PASS
+TEST 15e ABORT during a WAIT -> ABORT @0           PASS
+  8 chunks + y in 38.40 us (one RUN, 8 SIGNALs, 3935 PL cycles)
+TEST 16 stream: VADD with PP on the vector lanes   PASS
+  16 x VSHIFT of 8 rows: 323 PL cycles
+  VSHIFT of 64 rows: 81 PL cycles
+TEST 17 VSHIFT shifted copies on chip (v2.8)       PASS
+
+programs 17 (faulted 17), register multiplies 15, saturated 1
+===== 31 passed, 0 failed =====

@@ -1,0 +1,92 @@
+
+****** xsim v2020.1 (64-bit)
+  **** SW Build 2902540 on Wed May 27 19:54:49 MDT 2020
+  **** IP Build 2902112 on Wed May 27 22:43:36 MDT 2020
+    ** Copyright 1986-2020 Xilinx, Inc. All Rights Reserved.
+
+source xsim.dir/s_tb_mm_axil_regs/xsim_script.tcl
+# xsim {s_tb_mm_axil_regs} -autoloadwcfg -runall
+Vivado Simulator 2020.1
+Time resolution is 1 ps
+run -all
+=== tb_mm_axil_regs : AXI-Lite control / status ===
+  PASS  INFO 0x4d080200
+  PASS  HWCFG (125 MHz, version 2.8) 0x007d0208
+  PASS  reset DIM_M 0x00000008
+  PASS  reset OPTIONS (Q15 on) 0x00000001
+  PASS  DIM_M 0x00000010
+  PASS  DIM_N 0x00000018
+  PASS  DIM_K 0x00000020
+  PASS  A_BASE 0x0000000a
+  PASS  B_BASE 0x00000014
+  PASS  C_BASE 0x0000001e
+  PASS  OPTIONS 0x00000003
+  PASS  UNLOAD_ADDR 0x00000007
+  PASS  ports dim_m/n/k 0x00101820
+  PASS  ports a/b/c_base 0x0028281e
+  PASS  ports ta, qshift 0x00000003
+  PASS  LOAD_A_COUNT mirrors rows_a 0x00000025
+  PASS  LOAD_B_COUNT mirrors rows_b 0x00000013
+  PASS  LOAD_A_ADDR -> 1 load_a_arm pulse 0x00000001
+  PASS  load_a_addr port 0x0000007b
+  PASS  no load_b_arm pulse 0x00000000
+  PASS  LOAD_B_ADDR -> 1 load_b_arm pulse 0x00000001
+  PASS  load_b_addr port 0x0000012c
+  PASS  LOAD_B_ADDR read-back 0x0000012c
+  PASS  load_a_arm still 1 pulse 0x00000001
+  PASS  UNLOAD_ROWS -> 1 unload_go pulse 0x00000001
+  PASS  unload_rows port 0x00000040
+  PASS  UNLOAD_ROWS ignored while unloading 0x00000001
+  PASS  STATUS.UNLOAD_BUSY 0x00000001
+  PASS  START -> 1 start pulse 0x00000001
+  PASS  START ignored while busy 0x00000001
+  PASS  STATUS after done (DONE,SAT) 0x00000006
+  PASS  irq low while IRQ_EN = 0 0x00000000
+  PASS  IRQ_STAT pending 0x00000001
+  PASS  irq high after IRQ_EN = 1 0x00000001
+  PASS  irq cleared by W1C 0x00000000
+  PASS  CYCLES = 44
+  PASS  DIM_M = 12 (not multiple of 8) refused, ERR set
+  PASS  DIM_K = 0 refused, ERR set
+  PASS  DIM_M = 256 (> 255) refused, ERR set
+  PASS  A does not fit (A_BASE 500) refused, ERR set
+  PASS  C does not fit (C_BASE 1, 512 rows) refused, ERR set
+  PASS  irq raised for refused START 0x00000001
+  PASS  64x64x64 accepted 0x00000002
+  PASS  IMEM_DEPTH 0x00000040
+  PASS  IMEM write -> 1 imem_we pulse 0x00000001
+  PASS  imem_waddr 0x00000005
+  PASS  imem_wdata 0xa0123456
+  PASS  IMEM[5] read-back path 0xabcdef05
+  PASS  IMEM beyond IDEPTH reads 0 0x00000000
+  PASS  IMEM write beyond IDEPTH ignored 0x00000001
+  PASS  IMEM write ignored while running 0x00000001
+  PASS  0x110 does not alias DIM_M 0x00000040
+  PASS  RUN -> 1 prog_run pulse 0x00000001
+  PASS  RUN clears CYCLES 0x00000000
+  PASS  RUN ignored while busy 0x00000001
+  PASS  ABORT -> 1 prog_abort pulse 0x00000001
+  PASS  ABORT does not start 0x00000001
+  PASS  PROG_STATUS (DONE, SAT) 0x0000000a
+  PASS  PROG_PC 0x0000002a
+  PASS  EXC_CAUSE 0x00000003
+  PASS  EXC_PC 0x00000005
+  PASS  irq low before prog_irq 0x00000000
+  PASS  prog_irq raises the interrupt 0x00000001
+  PASS  PROG_ENTRY reset value 0x00000000
+  PASS  PROG_ENTRY read-back 0x00000015
+  PASS  prog_entry port 0x00000015
+  PASS  EVENT counters 0x76543210
+  PASS  EVENT write -> 1 ev_inc pulse 0x00000001
+  PASS  ev_inc bits 0x00000021
+  PASS  EVENT write -> 1 ev_clr pulse 0x00000001
+  PASS  ev_clr bits 0x00000040
+  PASS  SIG_FLAGS 0x000000a5
+  PASS  SIG_FLAGS W1C -> 1 sig_clr pulse 0x00000001
+  PASS  sig_clr bits 0x00000005
+  PASS  SIG_COUNT 0x0000012c
+  PASS  PROG_STATUS (RUNNING, WAITING, depth 2) 0x00000051
+RESULT: PASS  (76 checks)
+$finish called at time : 5850 ns : File "tb/tb_mm_axil_regs.sv" Line 294
+exit
+INFO: [Common 17-206] Exiting xsim at Thu Nov 26 09:07:51 2026...

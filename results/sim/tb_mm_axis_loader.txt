@@ -1,0 +1,25 @@
+
+****** xsim v2020.1 (64-bit)
+  **** SW Build 2902540 on Wed May 27 19:54:49 MDT 2020
+  **** IP Build 2902112 on Wed May 27 22:43:36 MDT 2020
+    ** Copyright 1986-2020 Xilinx, Inc. All Rights Reserved.
+
+source xsim.dir/s_tb_mm_axis_loader/xsim_script.tcl
+# xsim {s_tb_mm_axis_loader} -autoloadwcfg -runall
+Vivado Simulator 2020.1
+Time resolution is 1 ps
+run -all
+=== tb_mm_axis_loader v2 : two DMA streams -> Matrix A and B BRAM in parallel ===
+  PASS  A: 10 rows at row 5 (random gaps)
+  PASS  B: 6 rows at row 100, same time as A
+  PASS  rows_a = 10, rows_b = 6
+  PASS  rows outside the transfers untouched
+  PASS  each loader writes only its own BRAM
+  PASS  re-arm, A: 64 back-to-back rows at row 0
+  PASS  re-arm, B: 64 back-to-back rows at row 256
+  PASS  rows_a = 64, rows_b = 64
+  PASS  A and B loaded in parallel: 131 clocks for 2 x 64 rows
+RESULT: PASS  (149 checks)
+$finish called at time : 1640 ns : File "tb/tb_mm_axis_loader.sv" Line 132
+exit
+INFO: [Common 17-206] Exiting xsim at Thu Nov 26 09:07:32 2026...

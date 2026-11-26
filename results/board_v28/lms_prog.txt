@@ -1,0 +1,54 @@
+
+===== Block-LMS: v2 flow vs v2.4 program (MOV) vs v2.7 stream vs v2.8 stream (VSHIFT) =====
+taps P=8, block L=64 (1 sub-block(s) of 64), 100 blocks, mu=0.041412
+
+program: 12 words, entries 0
+block   MSE (dB)   v2.4 == ARM
+    0      -24.2   yes
+    1      -31.1   yes
+    2      -30.4   yes
+   10      -34.7   yes
+   20      -36.5   yes
+   30      -35.8   yes
+   40      -38.9   yes
+   50      -40.4   yes
+   60      -40.0   yes
+   70      -43.6   yes
+   80      -42.5   yes
+   90      -43.7   yes
+   99      -44.2   yes
+
+tap   w (v2.4 hw)   Python      true h
+  0      0.17621     0.17621     0.29834
+  1     -0.04532    -0.04532    -0.20258
+  2     -0.13095    -0.13095    -0.21045
+  3     -0.08832    -0.08832     0.10449
+  4      0.00168     0.00168    -0.00757
+  5      0.04599     0.04599    -0.02670
+  6      0.01132     0.01132    -0.00266
+  7     -0.07706    -0.07706    -0.04721
+
+v2 flow   vs ARM   : PASS (0 of 100 blocks differ)
+v2.4 flow vs ARM   : PASS (0 of 100 blocks differ)
+v2.4 flow vs Python: PASS (bit-exact)
+
+per block          time      DMA transfers  interrupts
+ARM only           10.59 us
+v2 flow            59.33 us        9          12.0
+v2.4 program       40.36 us        3           4.0
+program cycles per block: 473 (3.78 us at 125 MHz)
+speed-up v2.4 vs v2 flow: 1.47x
+
+v2.7 stream: 100 blocks from ONE RUN, 100 SIGNALs
+v2.7 stream vs ARM   : PASS (final w after 100 blocks)
+v2.7 stream vs Python: PASS (bit-exact)
+v2.7 stream       23.27 us        1           2.1   (2877 PL cycles per block)
+speed-up v2.7 vs v2 flow: 2.55x, vs ARM only: 0.45x
+
+v2.8 stream: 100 blocks from ONE RUN, 25-word program, 100 SIGNALs
+  per sub-block the ARM sends 136 values (272 bytes) instead of 1024 (2048 bytes)
+v2.8 stream vs ARM   : PASS (final w after 100 blocks)
+v2.8 stream vs Python: PASS (bit-exact)
+v2.8 stream        5.59 us        1           2.1   (689 PL cycles per block)
+speed-up v2.8 vs v2 flow: 10.62x, vs ARM only: 1.90x
+===== done =====
