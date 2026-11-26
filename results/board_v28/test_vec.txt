@@ -1,0 +1,12 @@
+
+===== v2.5: vector instructions on PE row 0 =====
+HWCFG 0x007d0208 (expect 0x007d0205 v2.5, 0x007d0207 v2.7, 0x007d0208 v2.8)
+  VADD   512 values: PASS    85 cycles (  0.68 us)  run   3.57 us  with DMA  19.30 us  ARM   14.93 us  (SAT)
+  VSUB   512 values: PASS    85 cycles (  0.68 us)  run   2.99 us  with DMA  17.45 us  ARM   14.28 us
+  VMUL   512 values: PASS    85 cycles (  0.68 us)  run   3.21 us  with DMA  17.50 us  ARM   14.54 us
+  VAXPY  512 values: PASS    88 cycles (  0.70 us)  run   3.12 us  with DMA  17.40 us  ARM   25.59 us
+  VADD  4096 values: PASS   533 cycles (  4.26 us)  run   6.53 us  with DMA  78.25 us  ARM  114.18 us  (SAT)
+  VSUB  4096 values: PASS   533 cycles (  4.26 us)  run   6.69 us  with DMA  79.27 us  ARM  112.33 us  (SAT)
+  VMUL  4096 values: PASS   533 cycles (  4.26 us)  run   6.56 us  with DMA  79.14 us  ARM  113.53 us
+  VAXPY 4096 values: PASS   536 cycles (  4.29 us)  run   6.73 us  with DMA  79.29 us  ARM  201.43 us
+===== 8 passed, 0 failed =====

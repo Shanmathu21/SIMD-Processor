@@ -15,11 +15,24 @@
 #   zybo        original Zybo   (JTAG cable "Digilent Zybo", 512 MB DDR)  <- default
 #   zybo-z7-10  Zybo Z7-10      (JTAG cable "Digilent Zybo Z7", 1 GB DDR)
 # To change it:  set mm_board zybo-z7-10   before sourcing this script.
+#
+# Project folder: <root>/vivado by default; to build into another folder,
+#     set mm_proj_dir C:/mm_accel/vivado_new   before sourcing this script.
+# The script REFUSES to run if that folder already exists, so a tested project
+# (its .xpr, runs and bitstream) is never overwritten by create_project -force.
 # ============================================================================
 set root      [file normalize [file join [file dirname [info script]] ..]]
-set proj_dir  [file join $root vivado]
+if {[info exists mm_proj_dir]} {
+    set proj_dir [file normalize $mm_proj_dir]
+} else {
+    set proj_dir [file join $root vivado]
+}
 set part      xc7z010clg400-1
 if {![info exists mm_board]} { set mm_board zybo }
+
+if {[file exists $proj_dir]} {
+    error "$proj_dir already exists - not overwriting it. Rename/move it, or set mm_proj_dir to a new folder."
+}
 
 # Board files shipped in <root>/boards (Digilent vivado-boards "new/board_files")
 if {[file isdirectory [file join $root boards]]} {

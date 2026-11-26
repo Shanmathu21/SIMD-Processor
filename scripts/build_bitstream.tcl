@@ -2,10 +2,10 @@
 # build_bitstream.tcl - synthesis, implementation, bitstream and the .xsa
 # file for Vitis. Run with the project open:
 #     source <root>/scripts/build_bitstream.tcl
-# Output: <root>/vivado/mm_system.xsa, utilization.txt, timing.txt
+# Output (in the open project's folder, <root>/vivado by default):
+#     mm_system.xsa (bitstream included), utilization.txt, timing.txt
 # ============================================================================
-set root [file normalize [file join [file dirname [info script]] ..]]
-set out  [file join $root vivado]
+set out  [get_property DIRECTORY [current_project]]
 
 reset_run synth_1
 launch_runs synth_1 -jobs 4

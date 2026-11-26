@@ -118,11 +118,39 @@ Matrix A next to the constants).
 After changing the scene, run `gen_bf_data.py` again and copy the new
 `bf_data.h` into `src/`. Keep `bf_ref.npz` from the same run for the plots.
 
-## What the board should print
+## Board results (original Zybo, v2.8 bitstream, -O2)
 
-The checks and the beam table below come from the C model of the accelerator
-with the default `bf_data.h`. The board must give the same numbers (the program
-is bit-exact). The times are measured on the board.
+Run on 2026-11-26 with `hw/mm_system_v28.xsa` (the same bitstream as the v2.8
+board tests). The UART logs are in [`results/`](results/); the figures
+`results/fig_*.png` come from the default case.
+
+**All 7 cases pass every check on the board**: ARM vs Python bit-exact, (a) 0 of
+150 blocks differ from the ARM, (b) 150 SIGNALs and final W equal to the ARM, final
+weights bit-exact with the Python model (also confirmed by `plot_bf.py --log`).
+Each case is 150 blocks.
+
+| Case (log) | Beams | LC | ARM only | (a) program per block | (b) stream, one RUN | Stream vs ARM | PL cycles / block | SINR out (dB) |
+|---|---|---|---|---|---|---|---|---|
+| default, 4 users + jammer (`board_b4_lc32.txt`) | 4 | 32 | 72.24 µs | 25.46 µs | **6.89 µs** | **10.5×** | 850 | 28.4 – 28.7 |
+| 4 users + jammer (`board_b4_lc24.txt`) | 4 | 24 | 59.04 µs | 22.65 µs | 6.12 µs | 9.6× | 754 | 28.5 – 28.7 |
+| 4 users + jammer (`board_b4_lc16.txt`) | 4 | 16 | 37.75 µs | 19.87 µs | 5.34 µs | 7.1× | 658 | 28.5 – 28.6 |
+| 4 users + jammer (`board_b4_lc8.txt`) | 4 | 8 | 22.42 µs | 17.52 µs | 4.57 µs | 4.9× | 562 | 28.2 – 28.5 |
+| 1 user + jammer (`board_b1_lc32.txt`) | 1 | 32 | 19.89 µs | 25.27 µs | 6.89 µs | 2.9× | 850 | 29.0 |
+| **8 users, no jammer** (`board_b8_nojam.txt`) | 8 | 32 | 140.78 µs | 25.54 µs | **6.89 µs** | **20.4×** | 850 | **28.3 – 28.8** |
+| 8 users + jammer (`board_b8_lc32.txt`) | 8 | 32 | 140.81 µs | 25.56 µs | 6.89 µs | 20.4× | 850 | 1.4 – 24.4 (see below) |
+
+- **The PL time does not depend on the number of beams** (850 cycles for 1, 4 or 8
+  beams at LC = 32), while the ARM's time grows with it. That is why the speed-up
+  goes from 2.9× (1 beam) to 20.4× (8 beams, all 64 PEs used).
+- **PL cycles grow by 12 per snapshot** (562 at LC = 8 to 850 at LC = 32). The
+  stream takes the PL time plus about 0.09 µs per block, so the ARM and the DMA are
+  fully hidden. The C model estimated 816 cycles at LC = 32; the board needs 850 (+4%).
+- **8 users + 1 jammer** = 9 sources, but 8 antennas can null at most 7. The
+  board is still bit-exact; the low SINR of beams 4–7 comes from the scene (users at
+  60° and 75° are 15° apart, so beams 6 and 7 cannot separate them), not from the
+  hardware. With 8 users and no jammer every beam reaches 28.3–28.8 dB.
+
+Default case, as printed by the board (the same numbers as the C model):
 
 ```
 ARM reference vs Python model: PASS (bit-exact)
@@ -143,12 +171,16 @@ users and the jammer. The SINR of a user rises from −11 dB (one antenna, jamme
 10 dB above each user) to +28.5 dB, within 0.2 dB of the Wiener solution. The
 error power falls by about 28 dB in about 70 blocks (`fig_learning.png`).
 
+```
+per block (32 snapshots, 4 beam(s))   time      vs ARM   interrupts   PL cycles
+ARM only                             72.24 us   1.00x
+(a) program per block, r/w read      25.46 us    2.84x      4.0          850
+(b) stream, one RUN                   6.89 us   10.48x      2.0          854 (incl. WAIT)
+PL compute per block: 850 cycles = 6.80 us at 125 MHz (from (a))
+```
+
 The timing table compares three things per block: the ARM alone, (a) one
-program per block (load, run, read r and w back), and (b) the stream. It also
-gives the PL cycles per block. The C model estimates about 816 PL cycles per
-block (6.5 µs at 125 MHz); for LMS the board needed about 10% more than the
-model's estimate. The ARM's time grows with the number of beams, while the PL's
-stays the same up to 8 beams.
+program per block (load, run, read r and w back), and (b) the stream.
 
 ## Your own data (MATLAB, SDR)
 
@@ -177,4 +209,5 @@ From MATLAB: `save('capture.mat', 'X', 'D', 'user_deg', 'jam_deg', '-v7')`.
   weights with both.
 - **Verification before the board:** `tb/tb_mm_prog_system.sv` test 20 runs this
   stream program (8 beams, 3 blocks of 16 snapshots, random weights) in RTL
-  simulation, bit-exact against the same maths in the testbench.
+  simulation, bit-exact against the same maths in the testbench: **PASS**
+  (Vivado 2020.1 xsim, 1991 cycles; the whole testbench passes 14,713 checks).

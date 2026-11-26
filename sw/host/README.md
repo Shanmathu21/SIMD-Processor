@@ -47,4 +47,4 @@ lazy order gives wrong weights, while eager order still passes.
 | `sw/lms/lms_prog.c` | all four flows bit-exact | all four flows bit-exact (same weights as the Python model) |
 | `sw/test_vec.c` | 8/8, 83–85 cycles for 512 values | 8/8, 81 cycles (estimate) |
 | `sw/test_prog.c` | 31/31 | 30/31: TEST 4h (ABORT in the middle of a long program) needs real concurrency, so it cannot pass here |
-| `sw/bf/bf_prog.c` | not yet run | per block 150/150 and stream bit-exact vs ARM and Python, for LC = 8, 16, 24, 32, for 1, 4 and 8 beams, and with data read from `.mat` and `.npz` files |
+| `sw/bf/bf_prog.c` | 7 cases (LC = 8, 16, 24, 32; 1, 4, 8 beams) all bit-exact vs ARM and Python, 850 PL cycles per block at LC = 32 (model estimate 816) | per block 150/150 and stream bit-exact vs ARM and Python, for LC = 8, 16, 24, 32, for 1, 4 and 8 beams, and with data read from `.mat` and `.npz` files |
