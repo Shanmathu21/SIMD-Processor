@@ -10,3 +10,7 @@ xsim.dir/
 .metadata/
 RemoteSystemsTempFiles/
 *.zip
+
+# Python bytecode
+__pycache__/
+*.pyc

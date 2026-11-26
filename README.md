@@ -16,7 +16,7 @@ but rebuilt for speed and simplicity.
 
 v1 (Cannon dataflow, one DMA, 100 MHz), tested on the board, is kept as the Git tag [`v1`](../../tree/v1).
 
-> **Status (branch `v2.5-pe-row`):** **v2.8** = **v2.5** (vector instructions on PE row 0, no extra DSPs) + **v2.7** (`LOOP`, `WAIT`, `SIGNAL`, ping/pong `PP`, DMA-load events) + **`VSHIFT`** (shifted copies on chip), on top of v2.4 (`MOV`), v2.2 (program mode), v2.1 (interrupt driver) and v2. All 8 simulation testbenches pass, timing is met at 125 MHz (WNS +0.133 ns) and every board test passes (see Board results). **Block-LMS now runs 1.9x faster than the ARM alone (5.59 vs 10.59 us per block), bit-exact.** Hardware: [`hw/mm_system_v28.xsa`](hw/mm_system_v28.xsa) (current), [`hw/mm_system_v25.xsa`](hw/mm_system_v25.xsa) (v2.5), [`hw/mm_system.xsa`](hw/mm_system.xsa) (v2.2).
+> **Status (branch `v2.5-pe-row`):** **v2.8** = **v2.5** (vector instructions on PE row 0, no extra DSPs) + **v2.7** (`LOOP`, `WAIT`, `SIGNAL`, ping/pong `PP`, DMA-load events) + **`VSHIFT`** (shifted copies on chip), on top of v2.4 (`MOV`), v2.2 (program mode), v2.1 (interrupt driver) and v2. All 8 simulation testbenches pass, timing is met at 125 MHz (WNS +0.133 ns) and every board test passes (see Board results). **Block-LMS now runs 1.9x faster than the ARM alone (5.59 vs 10.59 us per block), bit-exact.** **New, software only:** adaptive beamforming ([`sw/bf`](sw/bf/README.md): complex Block-LMS, 8 antennas, up to 8 beams learned at once on the v2.8 bitstream). It is bit-exact on the PC model of the accelerator ([`sw/host`](sw/host/README.md)), and RTL test 20 was added; the simulation and board runs are still to do. Hardware: [`hw/mm_system_v28.xsa`](hw/mm_system_v28.xsa) (current), [`hw/mm_system_v25.xsa`](hw/mm_system_v25.xsa) (v2.5), [`hw/mm_system.xsa`](hw/mm_system.xsa) (v2.2).
 >
 > **Note:** this branch started from `dev` at 8d15d8b (v2.4) to try the PE-row-0 vector lanes; v2.7 was then brought over from `dev` (419b009). `dev` also has a different v2.5 (a separate 8-DSP vector unit), which is not in this branch.
 
@@ -86,8 +86,9 @@ Next improvements:
 | LMS on Python/MATLAB data, bit-exact | done: all four flows |
 | **LMS faster than the ARM** | **done: 1.9x** (4-6x slower before v2.8) |
 | Control in hardware, the ARM only feeds data | done: one start for all blocks |
+| Second application: adaptive beamforming, all 8 PE columns used (8 beams) | code ready (`sw/bf`), bit-exact on the PC model; RTL test 20 and board run next |
 | Multi-channel / natural-form LMS, `MTRANS`, `ACC` | next |
-| RF demo with real RF samples, final report | open |
+| RF demo with real RF samples, final report | demo flow ready (`sw/bf`: MATLAB/SDR import, plots); report open |
 | One agreed version on `dev` / `main` | open: v2.8 is on `v2.5-pe-row`; `dev` has a different v2.5 |
 
 ## Data path
@@ -184,7 +185,9 @@ All programs drive the two DMAs through their registers (small helpers in
 | `simd_isa.h` | **v2.2** instruction encoding: opcodes, flags, `I_CFG`, `I_MMUL`, `I_END`, exception causes; `I_MOV` (v2.4), `I_SETS` / `I_VADD` / `I_VSUB` / `I_VMUL` / `I_VAXPY` (v2.5), `I_LOOP` / `I_WAIT` / `I_SIGNAL` / `F_PP` (v2.7) |
 | `test_prog.c` | **v2.2 / v2.4 / v2.7** board test: programs, 3 MMULs with one interrupt, every exception incl. ABORT, program vs register mode; v2.4: `MOV` chains, six directions, `MOV` exceptions, two resident programs; v2.7: loops, nested loops, an 8-chunk stream with `WAIT` / ping/pong / `SIGNAL`, `WAIT` on an ARM event, loop and timeout exceptions, an 8-chunk stream through `VADD` with `PP` on the vector lanes (newer parts skipped on older bitstreams) |
 | `test_vec.c` | **v2.5** board test: `VADD`, `VSUB`, `VMUL`, `VAXPY` on 512 and 4096 values, bit-exact vs the ARM, cycles and times (runs on v2.5 and v2.7 bitstreams) |
-| `lms/lms_prog.c` | Block-LMS three ways, all bit-exact with the ARM and Python: (a) v2 flow, (b) **v2.4** one program per block (`MOV` keeps r, g, w in the PL), (c) **v2.7** all blocks from ONE `RUN`, Xaug streamed into the free BRAM half; time per block compared |
+| `lms/lms_prog.c` | Block-LMS four ways, all bit-exact with the ARM and Python: (a) v2 flow, (b) **v2.4** one program per block (`MOV` keeps r, g, w in the PL), (c) **v2.7** all blocks from ONE `RUN`, Xaug streamed into the free BRAM half, (d) **v2.8** Xaug built on chip with `VSHIFT`; time per block compared |
+| `bf/bf_prog.c`, `bf/gen_bf_data.py`, `bf/plot_bf.py` | **adaptive beamforming** (v2.8 bitstream): complex Block-LMS for 8 antennas and up to 8 beams at once, one program per block and a one-RUN stream, bit-exact against the ARM and Python; scene generator / MATLAB-SDR import and plots (learning curve, beam patterns, constellations). See [`sw/bf/README.md`](sw/bf/README.md) |
+| `host/simd_host.c`, `host/include/` | the accelerator as a C model on a PC (instruction level, from the RTL): runs the board programs unchanged with gcc; checked against the board results of `lms_prog.c`, `test_vec.c`, `test_prog.c`. See [`sw/host/README.md`](sw/host/README.md) |
 
 Use one `.c` file with a `main()` per Vitis application. Build with **-O2** for
 fair ARM timings (the Debug default -O0 makes the ARM about 7× slower).
@@ -379,7 +382,14 @@ platform does not fit), an empty application, and add one test program and
 | `tb_mm_axis_unloader`: back-pressure | 237 | PASS |
 | `tb_mm_axil_regs`: load registers, HWCFG, program-mode registers, refused sizes (v2.4 adds PROG_ENTRY, v2.7 adds EVENT, SIG_FLAGS, SIG_COUNT, PROG_STATUS bits 7:4; HWCFG 0x007D0208 in v2.8) | 76 | PASS |
 | `tb_mm_accel_system`: 8³ to 64³, non-square, TA, pong half, saturation, **ping/pong overlap** | 9,199 | PASS |
-| `tb_mm_prog_system`: programs, 3 MMULs / one IRQ, all exceptions, ABORT, register mode after programs (v2.2); `MOV` chain, six directions, 512-row `MOV`, `MOV` exceptions, PROG_ENTRY (v2.4); `VADD`/`VSUB`/`VMUL`/`VAXPY` bit-exact, shared-port and in-place, 7 vector exceptions, `MMUL` -> vector -> `MMUL` in one program (v2.5, tests 11-12); loops, nested loops, 4-chunk ping/pong stream with `WAIT` on DMA events, `WAIT` on ARM events, loop / timeout / abort-in-`WAIT` exceptions, `VADD` with `PP` in a stream (v2.7, tests 13-18); `VSHIFT` k = 0..37, 64 rows, `PP`, 5 exceptions (v2.8, test 19) | 14,314 | PASS |
+| `tb_mm_prog_system`: programs, 3 MMULs / one IRQ, all exceptions, ABORT, register mode after programs (v2.2); `MOV` chain, six directions, 512-row `MOV`, `MOV` exceptions, PROG_ENTRY (v2.4); `VADD`/`VSUB`/`VMUL`/`VAXPY` bit-exact, shared-port and in-place, 7 vector exceptions, `MMUL` -> vector -> `MMUL` in one program (v2.5, tests 11-12); loops, nested loops, 4-chunk ping/pong stream with `WAIT` on DMA events, `WAIT` on ARM events, loop / timeout / abort-in-`WAIT` exceptions, `VADD` with `PP` in a stream (v2.7, tests 13-18); `VSHIFT` k = 0..37, 64 rows, `PP`, 5 exceptions (v2.8, test 19); **test 20 (new, not yet run): the beamformer stream of `sw/bf/bf_prog.c`, 8 beams, 3 blocks, bit-exact** | 14,314 (tests 1-19) | PASS (1-19) |
+
+Before the board, programs can also run on the **C model of the accelerator**
+(`sw/host`, built from the RTL rules). It reproduces the board results of
+`lms_prog.c` (all four flows bit-exact), `test_vec.c` (8/8) and `test_prog.c`
+(30/31; the ABORT-mid-program test needs real concurrency). It runs every stream
+in two extreme orders (PL ahead of the ARM, ARM ahead of the PL), which catches
+ping/pong races.
 
 Cycle counts from the system test:
 
@@ -555,7 +565,8 @@ simulation and on the board before the next one starts.
 | v2.8 | **`VSHIFT`**: shifted copies built on chip (data matrix of FIR / LMS from the raw samples) | ✅ done, tested on the board | **LMS 5.59 µs/block, 1.9× faster than the ARM**; 272 B DMA per block instead of 2 KB |
 | 3 (v2.5) | **`SETS`, `VADD`, `VSUB`, `VMUL`, `VAXPY`** on PE row 0 used as 8 vector lanes (no extra DSPs) | ✅ done, tested on the board (8/8) | 1 row of 8 values per clock; LMS in its natural form (y = Xᵀw, e = d − y, w = w + μXe) is next |
 | 4 | **`MTRANS`**, flag **ACC** (accumulate into C); LMS in natural form with the vector lanes (fewer cycles per block now that the PL is the limit) | next | general matrix/vector programs, K split over several `MMUL`s |
-| 5 | RF demo and report | final | LMS on MATLAB/Python RF samples (`sw/lms/gen_lms_data.py`), measured speed-up vs ARM |
+| 5a | **Adaptive beamforming** (`sw/bf`): complex Block-LMS, 8 antennas, up to 8 beams in the 8 PE columns, one RUN for all blocks; no new hardware | code ready, bit-exact on the PC model; RTL test 20 and board run next | nulls of 51–68 dB on the other users and the jammer, SINR −11 → +28.5 dB (model); speed-up vs ARM to be measured |
+| 5 | RF demo and report | final | LMS and beamforming on MATLAB/Python RF samples (`gen_lms_data.py`, `gen_bf_data.py --from-file`), measured speed-up vs ARM |
 
 Not planned: a larger PE array (the xc7z010 has 80 DSPs, the 8×8 array uses 64)
 or 4 HP ports (loading is already hidden by ping/pong; compute dominates).

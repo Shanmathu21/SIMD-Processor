@@ -35,6 +35,12 @@
 //      LOOP, inner loop past the outer end, event > 7, ABORT during a WAIT
 //  18  v2.5 + v2.7: a VADD with PP inside a streamed loop (the vector
 //      lanes follow the ping/pong halves like MMUL and MOV)
+//  19  v2.8 VSHIFT: shifted copies, PP, exceptions
+//  20  application: the complex Block-LMS beamformer of sw/bf/bf_prog.c
+//      (8 antennas, 8 beams, 3 blocks of 16 snapshots streamed with LOOP,
+//      WAIT, PP and SIGNAL; MMUL TA with K = 24, VSUB A - C -> B), final
+//      weights and the last error block bit-exact against the same integer
+//      maths in the testbench
 // ============================================================================
 module tb_mm_prog_system;
     localparam int N = 8, DW = 16, DEPTH = 512, RW = 128, MAXE = 64*64, NJ = 4;
@@ -100,6 +106,15 @@ module tb_mm_prog_system;
     logic signed [DW-1:0] EXP[0:NJ-1][0:MAXE-1];
     int errors = 0, checks = 0, seed = 2027;
     logic [31:0] v;
+
+    // test 20: beamformer (sw/bf/bf_prog.c) - blocks as DMA 0 sends them
+    // (32 rows of BF_LC values: Re d, Im x, Re x, Im d), weights [Im w; Re w] x 8 beams
+    localparam int BF_LC = 16, BF_NBK = 3, BF_MU = 3000, BF_U = 40 + 2*BF_LC;
+    logic signed [DW-1:0] BFX [0:BF_NBK-1][0:32*BF_LC-1];
+    logic signed [DW-1:0] BFW [0:15][0:7];
+    logic signed [DW-1:0] BFWN[0:7][0:7];                  // -Im w as VSUB writes it
+    logic signed [DW-1:0] BFRT[0:BF_LC-1][0:7];            // Re y - Re d of the last block
+    logic signed [DW-1:0] BFRB[0:BF_LC-1][0:7];            // Im y - Im d
 
     // interrupt edges = number of interrupts raised
     int n_irq = 0;
@@ -348,6 +363,54 @@ module tb_mm_prog_system;
     task automatic load_chunk(input int k, input int row);
         for (int i = 0; i < 16*N; i++) DA[i] = EXP[k][i];
         dma_load_ab(row, 16*N, 0, 0);
+    endtask
+
+    // test 20: beamformer block k -> Matrix A at 'row' through DMA 0 (event 6)
+    task automatic bf_load_block(input int k, input int row);
+        for (int i = 0; i < 32*BF_LC; i++) DA[i] = BFX[k][i];
+        dma_load_ab(row, 32*BF_LC, 0, 0);
+    endtask
+
+    // test 20: one block of the beamformer, the same integer maths as the program
+    // (and as ref_block() in bf_prog.c): R = y - d, G = [Im x; Re x] R, W update, -Im w
+    task automatic bf_ref_block(input int k);
+        logic signed [DW-1:0] g1[0:15][0:7];
+        logic signed [DW-1:0] g2[0:15][0:7];
+        longint at, ab, s1, s2, acc;
+        bit s = 0;
+        for (int n = 0; n < BF_LC; n++)
+            for (int b = 0; b < 8; b++) begin
+                at = -32768 * longint'(BFX[k][b*BF_LC + n]);           // - Re d
+                ab = -32768 * longint'(BFX[k][(24 + b)*BF_LC + n]);    // - Im d
+                for (int m = 0; m < 8; m++) begin
+                    at += longint'(BFX[k][(8 + m)*BF_LC + n]) * BFW[m][b]       // Im x * Im w
+                        + longint'(BFX[k][(16 + m)*BF_LC + n]) * BFW[8 + m][b]; // Re x * Re w
+                    ab += longint'(BFX[k][(8 + m)*BF_LC + n]) * BFW[8 + m][b]   // Im x * Re w
+                        + longint'(BFX[k][(16 + m)*BF_LC + n]) * BFWN[m][b];    // Re x * -Im w
+                end
+                BFRT[n][b] = wbq(at, 1'b1, s);
+                BFRB[n][b] = wbq(ab, 1'b1, s);
+            end
+        for (int r = 0; r < 16; r++)
+            for (int b = 0; b < 8; b++) begin
+                s1 = 0;
+                s2 = 0;
+                for (int n = 0; n < BF_LC; n++) begin
+                    s1 += longint'(BFX[k][(8 + r)*BF_LC + n]) * BFRT[n][b];
+                    s2 += longint'(BFX[k][(8 + r)*BF_LC + n]) * BFRB[n][b];
+                end
+                g1[r][b] = wbq(s1, 1'b1, s);
+                g2[r][b] = wbq(s2, 1'b1, s);
+            end
+        for (int r = 0; r < 16; r++)
+            for (int b = 0; b < 8; b++) begin
+                acc = 32768 * longint'(BFW[r][b]) - longint'(BF_MU) * g1[r][b];
+                if (r < 8) acc += longint'(BF_MU) * g2[r + 8][b];   // Im w: + mu Re x . Im r
+                else       acc -= longint'(BF_MU) * g2[r - 8][b];   // Re w: - mu Im x . Im r
+                BFW[r][b] = wbq(acc, 1'b1, s);
+            end
+        for (int m = 0; m < 8; m++)
+            for (int b = 0; b < 8; b++) BFWN[m][b] = vref(2, 1'b0, 0, 0, BFW[m][b]);
     endtask
 
     // ------------------------------------------------------------ test
@@ -902,6 +965,89 @@ module tb_mm_prog_system;
         run_prog(ps, cyc);
         chk("19j: k = 0 from the last slot and k = 255 run", ps & 32'hFF, 32'h2);
         if (errors == e0) $display("  PASS  19: VSHIFT");
+
+        // ---------------------------------------------------- 20: complex Block-LMS beamformer
+        // The stream program of sw/bf/bf_prog.c for 8 antennas and 8 beams, 3 blocks of
+        // 16 snapshots. Matrix A: block ping 0 / pong 256, update constants at 128, zero
+        // rows at 384. Matrix B: -I | Im w | Re w | -Im w | -I at 0, R at 40, [W; W; G1; G2]
+        // at BF_U. Starts from random weights so every path carries non-zero values.
+        e0 = errors;
+        for (int k = 0; k < BF_NBK; k++)
+            for (int i = 0; i < 32*BF_LC; i++) BFX[k][i] = rnd(-8000, 8000);
+        for (int r = 0; r < 16; r++)
+            for (int b = 0; b < 8; b++) BFW[r][b] = rnd(-8000, 8000);
+        for (int m = 0; m < 8; m++)
+            for (int b = 0; b < 8; b++) BFWN[m][b] = vref(2, 1'b0, 0, 0, BFW[m][b]);
+        // A3 (16 x 64) = [I/2  I/2  -mu*I  mu*P] -> A rows 128..255; B rows 0..39
+        for (int i = 0; i < 16*64; i++) DA[i] = 0;
+        for (int r = 0; r < 16; r++) begin
+            DA[r*64 + r]      = 16384;
+            DA[r*64 + 16 + r] = 16384;
+            DA[r*64 + 32 + r] = -BF_MU;
+            if (r < 8) DA[r*64 + 48 + r + 8] = BF_MU;
+            else       DA[r*64 + 48 + r - 8] = -BF_MU;
+        end
+        for (int i = 0; i < 40*N; i++) DB[i] = 0;
+        for (int b = 0; b < 8; b++) begin
+            DB[b*N + b]        = -32768;                        // rows 0..7   : -I
+            DB[(32 + b)*N + b] = -32768;                        // rows 32..39 : -I
+            for (int r = 0; r < 16; r++) DB[(8 + r)*N + b]  = BFW[r][b];
+            for (int m = 0; m < 8; m++)  DB[(24 + m)*N + b] = BFWN[m][b];
+        end
+        dma_load_ab(128, 16*64, 0, 40*N);
+        // 8 zero rows -> A rows 384..391 (VSUB 0 - Im w); W twice -> B rows BF_U ..
+        for (int i = 0; i < 8*N; i++) DA[i] = 0;
+        for (int r = 0; r < 16; r++)
+            for (int b = 0; b < 8; b++) begin
+                DB[r*N + b]        = BFW[r][b];
+                DB[(16 + r)*N + b] = BFW[r][b];
+            end
+        dma_load_ab(384, 8*N, BF_U, 32*N);
+        bfm.write(EVENT, 32'h0000_FF00);
+        P = {i_loop(BF_NBK, 17, PP_A),                                    //  0
+             i_wait(EV_LOAD_A, 0),                                        //  1 block arrived
+             i_cfg(BF_LC, 8, 24),                                         //  2
+             i_mmul(F_Q15 | F_TA | F_PP, 0, 0, 0),                        //  3 Re y - Re d
+             i_mmul(F_Q15 | F_TA | F_PP, BF_LC, BF_LC, 16),               //  4 Im y - Im d
+             i_mov(MEM_B, 40, MEM_C, 0, 2*BF_LC),                         //  5 R -> B
+             i_cfg(16, 8, BF_LC),                                         //  6
+             i_mmul(F_Q15 | F_PP, 256, BF_LC, 40),                        //  7 G1
+             i_mmul(F_Q15 | F_PP, 272, BF_LC, 40 + BF_LC),                //  8 G2
+             i_signal(0),                                                 //  9 A half free
+             i_mov(MEM_B, BF_U + 32, MEM_C, 256, 32),                     // 10 G1, G2 -> B
+             i_cfg(16, 8, 64),                                            // 11
+             i_mmul(F_Q15, 384, 128, BF_U),                               // 12 new W
+             i_mov(MEM_B, 8, MEM_C, 384, 16),                             // 13 W -> B rows 8..23
+             i_cfg(8, 8, 8),                                              // 14
+             i_vec(OP_VSUB, 0, MEM_B, 24, MEM_A, 384, MEM_C, 384),        // 15 -Im w -> B rows 24..31
+             i_mov(MEM_B, BF_U, MEM_C, 384, 16),                          // 16
+             i_mov(MEM_B, BF_U + 16, MEM_C, 384, 16),                     // 17 (end of the loop)
+             i_end()};                                                    // 18
+        load_prog();
+        s0 = n_seq_start;
+        bf_load_block(0, 0);
+        start_prog();
+        bf_load_block(1, 256);
+        for (int k = 2; k < BF_NBK; k++) begin
+            wait_sig(k - 1);
+            bf_load_block(k, (k & 1) * 256);
+        end
+        wait_end(ps, cyc);
+        chk("20: PROG_STATUS = DONE, depth 0 (SAT ignored)", ps & 32'hF7, 32'h2);
+        chk("20: 5 MMULs per block", n_seq_start - s0, 5 * BF_NBK);
+        bfm.read(SIG_COUNT, v);  chk("20: one SIGNAL per block", v, BF_NBK);
+        for (int k = 0; k < BF_NBK; k++) bf_ref_block(k);
+        for (int r = 0; r < 16; r++)
+            for (int b = 0; b < 8; b++) EXP[0][r*N + b] = BFW[r][b];
+        for (int n = 0; n < BF_LC; n++)
+            for (int b = 0; b < 8; b++) begin
+                EXP[1][n*N + b]           = BFRT[n][b];
+                EXP[1][(BF_LC + n)*N + b] = BFRB[n][b];
+            end
+        check_c("20a: weights after 3 blocks (C rows 384..)", 0, 384, 16, N);
+        check_c("20b: last block Re/Im y - d (C rows 0..)",  1, 0, 2*BF_LC, N);
+        if (errors == e0) $display("  PASS  20: beamformer stream, 3 blocks x 8 beams, %0d cycles", cyc);
+        bfm.write(EVENT, 32'h0000_FF00);
 
         if (errors == 0) $display("RESULT: PASS  (%0d checks)", checks);
         else             $display("RESULT: FAIL  (%0d errors / %0d checks)", errors, checks);
