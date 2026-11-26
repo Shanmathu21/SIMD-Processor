@@ -5,8 +5,8 @@ how it was tested, the measured results, how to reproduce everything, and how th
 Git branches will be consolidated. The detailed design reference (register map,
 instruction set, data path) stays in [`README.md`](README.md).
 
-Branch `v2.8-final` holds the final state. It is meant to become `main`
-(see [Branch plan](#7-branch-plan)).
+`main` holds the final state (v2.8), fast-forwarded from branch `v2.8-final` on
+2026-11-26 (see [Branch plan](#7-branch-plan)).
 
 ## 1. Final design at a glance
 
@@ -219,33 +219,33 @@ programs on a PC without the board).
 | `results/board_v28/` | UART logs of the v2.8 board tests |
 | `sw/bf/results/` | UART logs of the 7 beamforming cases + figures |
 | `docs/` | block diagrams and the group report `SIMD_Processor_Final_Report.pdf` |
+| `demo/` | one-command beamforming demo without the Vitis IDE: `run_demo.bat` / `run_demo.ps1` (data → build → board → check → plots), `DEMO_STEPS.md`, the demo guide `Beamforming_Demo_Guide.pdf`, a copy of the BSP |
 
 ## 7. Branch plan
 
-Current branches (2026-11-26):
+Branches (2026-11-26):
 
 | Branch | Contents | Status |
 |---|---|---|
-| `main` | v2 | older; an ancestor of this branch |
+| **`main`** | **final v2.8** (fast-forwarded from `v2.8-final`) | **final** |
+| `v2.8-final` | same commits as `main` | can be deleted |
 | `dev` | v2.4 + a different v2.5 (separate 8-DSP vector unit) + v2.7 | not board-tested; not used in the final design |
-| `v2.5-pe-row` | v2.5 (PE-row lanes) → v2.7 → v2.8 → beamforming | board-tested; this branch is built on it |
-| **`v2.8-final`** | `v2.5-pe-row` + final results, this page, safe build scripts | **final** |
+| `v2.5-pe-row` | v2.5 (PE-row lanes) → v2.7 → v2.8 → beamforming | already deleted on GitHub; all its commits are in `main` |
 | tag `v1` | v1 (Cannon) | kept |
 
-Plan, once the team agrees:
+Done: `v2.8-final` merged into `main` (fast-forward, no conflicts).
 
-1. Review and merge `v2.8-final` into `main`. `main` is an ancestor, so this is a
-   fast-forward with no conflicts.
-2. Tag the final version: `v2.8`.
-3. Keep the untested `dev` work as a tag before deleting the branch, so nothing is
+Still open, once the team agrees:
+
+1. Tag the final version: `v2.8`.
+2. Keep the untested `dev` work as a tag before deleting the branch, so nothing is
    lost: `archive/dev-v2.5-8dsp` (points at 47bdf95).
-4. Delete `dev`, `v2.5-pe-row` and `v2.8-final`; `main` is then the only branch.
+3. Delete `dev` and `v2.8-final`; `main` is then the only branch.
 
 ```bash
-git checkout main && git merge --ff-only origin/v2.8-final && git push origin main
-git tag v2.8 main && git push origin v2.8
+git tag v2.8 origin/main && git push origin v2.8
 git tag archive/dev-v2.5-8dsp origin/dev && git push origin archive/dev-v2.5-8dsp
-git push origin --delete dev v2.5-pe-row v2.8-final
+git push origin --delete dev v2.8-final
 ```
 
 ## 8. Limits and possible next steps
