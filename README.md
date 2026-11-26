@@ -91,7 +91,7 @@ Next improvements:
 | Second application: adaptive beamforming, all 8 PE columns used (8 beams) | **done, tested on the board: 20.4x faster than the ARM with 8 beams**, bit-exact (7 cases); RTL test 20 passes |
 | Multi-channel / natural-form LMS, `MTRANS`, `ACC` | next |
 | RF demo with real RF samples, final report | demo flow ready (`sw/bf`: MATLAB/SDR import, plots); report open |
-| One agreed version on `main` | final v2.8 on branch `v2.8-final`, to be merged into `main` (plan in [`FINAL.md`](FINAL.md#7-branch-plan)) |
+| One agreed version on `main` | done: final v2.8 is on `main` (see [`FINAL.md`](FINAL.md#7-branch-plan)) |
 
 ## Data path
 
@@ -372,7 +372,8 @@ The last one writes `vivado/mm_system.xsa` (bitstream included).
 `create_mm_project.tcl` stops if the project folder already exists (it never
 overwrites a tested project); to build into another folder, first run
 `set mm_proj_dir C:/SIMD-Processor/vivado_new`. The final results of these steps
-are in [`results/`](results/) (see [`FINAL.md`](FINAL.md)). In Vitis
+are in [`results/`](results/) (see [`FINAL.md`](FINAL.md)).
+To run the beamforming demo without the Vitis IDE, see [`demo/DEMO_STEPS.md`](demo/DEMO_STEPS.md). In Vitis
 create a **new** platform from that file (v2 has a second DMA, so the v1
 platform does not fit), an empty application, and add one test program and
 `mm_accel.h`.
