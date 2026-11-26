@@ -218,7 +218,7 @@ programs on a PC without the board).
 | `results/impl/` | v2.8 timing, utilization and power reports |
 | `results/board_v28/` | UART logs of the v2.8 board tests |
 | `sw/bf/results/` | UART logs of the 7 beamforming cases + figures |
-| `docs/` | block diagrams |
+| `docs/` | block diagrams and the group report `SIMD_Processor_Final_Report.pdf` |
 
 ## 7. Branch plan
 
