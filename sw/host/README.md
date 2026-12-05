@@ -10,6 +10,7 @@ gcc -O2 -Isw/host/include -Isw -Isw/bf  sw/bf/bf_prog.c  sw/host/simd_host.c -o 
 gcc -O2 -Isw/host/include -Isw -Isw/lms sw/lms/lms_prog.c sw/host/simd_host.c -o lms_host
 gcc -O2 -Isw/host/include -Isw          sw/test_prog.c    sw/host/simd_host.c -o prog_host
 gcc -O2 -Isw/host/include -Isw          sw/test_vec.c     sw/host/simd_host.c -o vec_host
+gcc -O2 -Isw/host/include -Isw          sw/test_vec_any.c sw/simd_vec.c sw/host/simd_host.c -o vec_any_host
 ```
 (run from the repository root; with the old MinGW gcc add `-fuse-ld=bfd` if it cannot find `ld`)
 
