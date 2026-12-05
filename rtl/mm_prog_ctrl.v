@@ -39,7 +39,8 @@
 //              any memory to any other (A, B, C; source != destination)
 //              FLAGS bit3 PP (v2.7), bits 2:0 must be 0
 //   5  VADD    RD = RS1 + RS2        element-wise on an M x N block    (v2.5)
-//   6  VSUB    RD = RS1 - RS2        (M, N from CFG, M*N/8 rows),
+//   6  VSUB    RD = RS1 - RS2        (M, N from CFG, M*N/8 rows; v2.9:
+//                                     only M*N must be a multiple of 8),
 //   7  VMUL    RD = RS1 * RS2        run on PE row 0 as 8 vector lanes
 //   8  VAXPY   RD = s * RS1 + RS2    FLAGS bit0 Q15 (VMUL, VAXPY only),
 //              bit3 PP (v2.7), bits 2:1 must be 0
@@ -83,7 +84,8 @@
 //               MOV with source = destination memory or the scalar memory,
 //               vector op with both sources in one memory (v2.5),
 //               LOOP end not after the LOOP / outside the memory, event > 7
-//   3 SIZE      CFG size not a multiple of N / zero, or a matrix does not
+//   3 SIZE      CFG size not a multiple of N / zero (vector ops, VSHIFT: M*N
+//               not a nonzero multiple of N, v2.9), or a matrix does not
 //               fit in its BRAM from the given slot; MOV of 0 slots or
 //               past the end of a memory; LOOP count 0
 //   4 PC        ran past the last instruction without END, or PROG_ENTRY
@@ -288,6 +290,12 @@ module mm_prog_ctrl #(
             dim_ok = (d != 8'd0) && (d[LB-1:0] == 0);
         end
     endfunction
+
+    // v2.9: vector ops and VSHIFT need only M*N to fill whole rows (M*N a nonzero
+    // multiple of N), so 8x1, 1x8, 4x2, 12x8 ... are accepted. (M*N) mod N only
+    // depends on M mod N and N mod N: a 3-bit product, no full multiply here.
+    wire [LB-1:0] vmn_lo  = cm[LB-1:0] * cn[LB-1:0];
+    wire          vdim_ok = (cm != 8'd0) && (cn != 8'd0) && (vmn_lo == {LB{1'b0}});
 
     // slot -> first BRAM row (slot * N), widened so the range check cannot wrap
     function [AB+LB:0] slot_row;
@@ -574,7 +582,7 @@ module mm_prog_ctrl #(
                 kn_r       <= ck * cn;
                 mn_r       <= cm * cn;
                 dims_ok_r  <= dim_ok(cm) && dim_ok(cn) && dim_ok(ck);
-                dims_vok_r <= dim_ok(cm) && dim_ok(cn);
+                dims_vok_r <= vdim_ok;               // v2.9: M*N whole rows
                 state      <= S_CHK2;
             end
             S_CHK2:

@@ -22,7 +22,7 @@
 //  10  two programs resident: RUN at PROG_ENTRY, entry beyond IMEM faults
 //  v2.5 (vector lanes on PE row 0):
 //  11  VADD, VSUB, VMUL, VAXPY bit-exact, shared port, in place, throughput,
-//      vector exceptions
+//      vector exceptions; v2.9: 8x1, 4x2, 1x24, 12x8 (any M x N of whole rows)
 //  12  MMUL -> VADD -> MMUL in one program (PE row 0 switches roles)
 //  v2.7 (LOOP, WAIT, SIGNAL, PP):
 //  13  LOOP + SIGNAL: 5 passes, 5 signals, the program keeps running
@@ -709,8 +709,52 @@ module tb_mm_prog_system;
         expect_fault("11k: destination in the scalar memory", EXC_OPERAND, 1);
         P = {i_cfg(64, 64, 8), i_vec(OP_VADD, 0, MEM_C, 8, MEM_A, 0, MEM_B, 0), i_end()};
         expect_fault("11l: block past the end of C", EXC_SIZE, 1);
-        P = {i_cfg(12, 8, 8), i_vec(OP_VADD, 0, MEM_C, 0, MEM_A, 0, MEM_B, 0), i_end()};
-        expect_fault("11m: M not a multiple of 8", EXC_SIZE, 1);
+        P = {i_cfg(3, 5, 8), i_vec(OP_VADD, 0, MEM_C, 0, MEM_A, 0, MEM_B, 0), i_end()};
+        expect_fault("11m: M*N = 15, not whole rows (v2.9)", EXC_SIZE, 1);
+        P = {i_cfg(8, 0, 8), i_vec(OP_VADD, 0, MEM_C, 0, MEM_A, 0, MEM_B, 0), i_end()};
+        expect_fault("11m: N = 0", EXC_SIZE, 1);
+        P = {i_cfg(3, 5, 8), i_vshift(0, MEM_C, 0, MEM_A, 0, 1), i_end()};
+        expect_fault("11m: VSHIFT M*N = 15", EXC_SIZE, 1);
+
+        // ---------------------------------------------------- 11o-s (v2.9): any M x N of whole rows
+        // C rows 128..143 are first filled by a 16-row VSUB; the small ops then write
+        // single rows inside that block, so a write past their size would show up.
+        e0 = errors;
+        dma_load_ab(0, 16*N, 0, 16*N);                      // fresh x = DA, y = DB (rows 0..15)
+        P = {i_cfg(16, 8, 8), i_vec(OP_VSUB, 0, MEM_C, 128, MEM_A, 0, MEM_B, 0), i_end()};
+        load_prog();
+        run_prog(ps, cyc);
+        chk("11o: setup VSUB DONE", ps & 32'h7, 32'h2);
+        for (int i = 0; i < 16*N; i++) begin
+            EXP[0][i] = vref(2, 0, 0, DA[i], DB[i]);        // C128..143 = x - y ...
+            EXP[1][i] = vref(1, 0, 0, DA[i], DB[i]);        // x + y
+        end
+        for (int l = 0; l < N; l++) begin
+            EXP[0][0*N + l] = vref(1, 0, 0, DA[l], DB[l]);  // ... except row 128 = 8x1 VADD of row 0
+            EXP[0][8*N + l] = vref(3, 1, 0, DA[l], DB[l]);  // ... and row 136 = 4x2 VMUL (Q15) of row 0
+        end
+        P = {i_cfg(8, 1, 8),  i_vec(OP_VADD, 0,     MEM_C, 128, MEM_A, 0, MEM_B, 0),   // 8x1  -> 1 row
+             i_cfg(4, 2, 8),  i_vec(OP_VMUL, F_Q15, MEM_C, 136, MEM_A, 0, MEM_B, 0),   // 4x2  -> 1 row
+             i_cfg(1, 24, 8), i_vec(OP_VADD, 0,     MEM_C, 160, MEM_A, 0, MEM_B, 0),   // 1x24 -> 3 rows
+             i_cfg(12, 8, 8), i_vec(OP_VADD, 0,     MEM_C, 176, MEM_A, 0, MEM_B, 0),   // 12x8 -> 12 rows
+             i_end()};
+        load_prog();
+        run_prog(ps, cyc);
+        chk("11o: PROG_STATUS = DONE", ps & 32'h7, 32'h2);
+        check_c("11o: 8x1 + 4x2 rows, neighbours untouched", 0, 128, 16, N);
+        check_c("11p: 1x24 VADD (3 rows)",                    1, 160,  3, N);
+        check_c("11q: 12x8 VADD (12 rows)",                   1, 176, 12, N);
+        begin
+            int c81, c88;
+            P = {i_cfg(8, 1, 8), i_vec(OP_VADD, 0, MEM_C, 192, MEM_A, 0, MEM_B, 0), i_end()};
+            load_prog();  run_prog(ps, c81);
+            chk("11r: 8x1 VADD DONE", ps & 32'h7, 32'h2);
+            P = {i_cfg(8, 8, 8), i_vec(OP_VADD, 0, MEM_C, 192, MEM_A, 0, MEM_B, 0), i_end()};
+            load_prog();  run_prog(ps, c88);
+            chk("11r: 8x8 VADD DONE", ps & 32'h7, 32'h2);
+            $display("  INFO  11r: VADD 8x1 (1 row): %0d cycles, 8x8 (8 rows): %0d cycles", c81, c88);
+        end
+        if (errors == e0) $display("  PASS  11o-r: vector ops on any M x N of whole rows (v2.9)");
         P = {enc(OP_SETS, 1, 0, 0, 5), i_end()};
         expect_fault("11n: SETS with flags", EXC_OPERAND, 0);
 

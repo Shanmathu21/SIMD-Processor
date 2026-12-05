@@ -98,6 +98,8 @@ static int16_t sat16(int64_t v, int *sat)
 }
 
 static int dim_ok(uint32_t d) { return d != 0 && (d & 7u) == 0; }
+/* v2.9: vector ops and VSHIFT need only M*N to fill whole rows of 8 */
+static int vdim_ok(uint32_t m, uint32_t n) { return m != 0 && n != 0 && ((m * n) & 7u) == 0; }
 
 static uint32_t prog_status(void)
 {
@@ -195,7 +197,7 @@ static int step(void)
         if ((flg & 6u) || (!q_ok && q) || dm == MEM_S || xm == MEM_S || ym == MEM_S || xm == ym)
             return stop_fault(EXC_OPERAND);
         rows = cm * cn / 8;  xb = s_rs1 * 8;  yb = s_rs2 * 8;  db = s_rd * 8;
-        if (!dim_ok(cm) || !dim_ok(cn) || xb + rows > DEPTH || yb + rows > DEPTH || db + rows > DEPTH)
+        if (!vdim_ok(cm, cn) || xb + rows > DEPTH || yb + rows > DEPTH || db + rows > DEPTH)
             return stop_fault(EXC_SIZE);
         if (!warned_overlap && ((dm == xm && db != xb && db < xb + rows && xb < db + rows) ||
                                 (dm == ym && db != yb && db < yb + rows && yb < db + rows))) {
@@ -227,7 +229,7 @@ static int step(void)
         uint32_t dm = rd >> 6, sm = rs1 >> 6, rows, sh, src, dst;
         if ((flg & 7u) || dm == MEM_S || sm == MEM_S || dm == sm) return stop_fault(EXC_OPERAND);
         rows = cm * cn / 8;  sh = rs2 & 7u;  src = s_rs1 * 8 + (rs2 >> 3);  dst = s_rd * 8;
-        if (!dim_ok(cm) || !dim_ok(cn) || src + rows + (sh ? 1u : 0u) > DEPTH || dst + rows > DEPTH)
+        if (!vdim_ok(cm, cn) || src + rows + (sh ? 1u : 0u) > DEPTH || dst + rows > DEPTH)
             return stop_fault(EXC_SIZE);
         memmove(&mem[dm][dst * 8], &mem[sm][src * 8 + sh], rows * 8 * sizeof(int16_t));
         cycles += rows + 10;
