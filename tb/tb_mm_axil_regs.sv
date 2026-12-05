@@ -135,7 +135,7 @@ module tb_mm_axil_regs;
         aresetn = 1;
 
         rd_chk("INFO",                    INFO,    32'h4D08_0200);
-        rd_chk("HWCFG (125 MHz, version 2.8)", HWCFG, 32'h007D_0208);
+        rd_chk("HWCFG (125 MHz, version 2.9)", HWCFG, 32'h007D_0209);
         rd_chk("reset DIM_M",             DIM_M,   32'd8);
         rd_chk("reset OPTIONS (Q15 on)",  OPTIONS, 32'd1);
 

@@ -41,7 +41,7 @@
 
 #define DEPTH   512                 /* rows per BRAM                     */
 #define IDEPTH  64                  /* instruction words                 */
-#define HWCFG   0x007D0208u         /* 125 MHz, v2.8 (lanes + loops + VSHIFT) */
+#define HWCFG   0x007D0209u         /* 125 MHz, v2.9 (lanes + loops + VSHIFT + any whole-row vector size) */
 #define CLK_MHZ 125.0
 
 /* ---------------------------------------------------------------- state */

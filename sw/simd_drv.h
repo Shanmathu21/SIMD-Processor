@@ -120,7 +120,7 @@ void simd_prog_result(simd_prog_result_t *r);           /* status of the last pr
 const char *simd_exc_name(uint32_t cause);
 
 /* v2.7: events for WAIT, SIGNALs from a running program */
-int      simd_hw_minor(void);                          /* HWCFG minor: 5 v2.5, 7 v2.7  */
+int      simd_hw_minor(void);                          /* HWCFG minor: 5 v2.5, 7 v2.7, 9 v2.9 */
 void     simd_event_set(uint32_t mask);                /* add 1 to events in mask      */
 void     simd_event_clear(uint32_t mask);              /* clear those event counters   */
 uint32_t simd_event_counts(void);                      /* 8 x 4-bit counters           */
