@@ -1,0 +1,388 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SIMD co-processor - final system architecture (final design on main).
+     Matches scripts/create_mm_bd.tcl. Boxes are coloured by role.
+     To make the PNG: open this file in Chrome (headless screenshot, window
+     1800 x 990, device scale factor 2). -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="990" viewBox="0 0 1800 990">
+  <defs>
+    <style>
+      text  { font-family: 'Segoe UI', Arial, sans-serif; fill: #1b2a4a; }
+      .ttl  { font-size: 26px; font-weight: 700; }
+      .sub  { font-size: 14px; fill: #4a5a75; }
+      .h    { font-size: 14px; font-weight: 700; }
+      .h13  { font-size: 13px; font-weight: 700; }
+      .h15  { font-size: 16px; font-weight: 700; }
+      .f    { font-family: Consolas, 'Courier New', monospace; font-size: 11px; fill: #5b6b82; }
+      .d    { font-size: 11.5px; fill: #33415c; }
+      .lbl  { font-size: 10.5px; fill: #5b6b82; }
+      .port { font-family: Consolas, 'Courier New', monospace; font-size: 10.5px; fill: #5b6b82; }
+      .badge{ font-size: 10.5px; font-weight: 700; fill: #ffffff; letter-spacing: 0.5px; }
+      .ps   { fill: #eef2f8; stroke: #8da2c0; stroke-width: 1.5; }
+      .pl   { fill: #fbfcfe; stroke: #b8c4d6; stroke-width: 1.5; }
+      .box  { fill: #ffffff; stroke: #8da2c0; stroke-width: 1.3; }
+      .ip   { fill: #f2f3f5; stroke: #9aa3ad; stroke-width: 1.3; }
+      .rtl  { fill: #e8f0fb; stroke: #3b6fb6; stroke-width: 1.5; }
+      .upd  { fill: #fff4dc; stroke: #c98a00; stroke-width: 2; }
+      .new  { fill: #e5f3e8; stroke: #2e7d32; stroke-width: 2.4; }
+      .sub2 { fill: #ffffff; stroke: #2e7d32; stroke-width: 1.2; }
+      .pe   { fill: #3b6fb6; opacity: 0.85; }
+      .data { stroke: #1b2a4a; stroke-width: 2.6; fill: none; }
+      .ctl  { stroke: #3b6fb6; stroke-width: 1.6; fill: none; }
+      .irq  { stroke: #d9480f; stroke-width: 1.6; fill: none; stroke-dasharray: 6 4; }
+      .lane { stroke: #2e7d32; stroke-width: 2.6; fill: none; }
+      .pel  { fill: #2e7d32; }
+      .dg   { font-size: 11.5px; fill: #2e7d32; font-weight: 600; }
+    </style>
+    <marker id="md" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" viewBox="0 0 10 10"
+            refX="9" refY="5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1b2a4a"/></marker>
+    <marker id="mc" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8" viewBox="0 0 10 10"
+            refX="9" refY="5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#3b6fb6"/></marker>
+    <marker id="mi" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8" viewBox="0 0 10 10"
+            refX="9" refY="5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#d9480f"/></marker>
+    <marker id="mg" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" viewBox="0 0 10 10"
+            refX="9" refY="5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#2e7d32"/></marker>
+  </defs>
+
+  <rect x="0" y="0" width="1800" height="990" fill="#ffffff"/>
+
+  <!-- ============================================================ title -->
+  <text class="ttl" x="30" y="46">SIMD co-processor — final system architecture</text>
+  <text class="sub" x="30" y="72">Digilent Zybo (Zynq-7010) · PL clock 125 MHz · 8×8 DSP48 PE array · 14-instruction program controller · vector lanes on PE row 0 · 2 AXI DMAs</text>
+
+  <!-- ============================================================ Zynq PS -->
+  <rect class="ps" x="30" y="95" width="230" height="760" rx="14"/>
+  <text class="h15" x="45" y="122">Zynq PS</text>
+  <text class="f" x="45" y="139">processing_system7_0</text>
+
+  <rect class="box" x="48" y="155" width="142" height="104" rx="8"/>
+  <text class="h" x="119" y="184" text-anchor="middle">ARM Cortex-A9</text>
+  <text class="d" x="119" y="204" text-anchor="middle">Vitis software</text>
+  <text class="f" x="119" y="222" text-anchor="middle">simd_drv.c</text>
+  <text class="f" x="119" y="239" text-anchor="middle">applications</text>
+
+  <rect class="box" x="48" y="700" width="194" height="110" rx="8"/>
+  <text class="h" x="145" y="735" text-anchor="middle">DDR memory</text>
+  <text class="d" x="145" y="756" text-anchor="middle">A, B, C matrices</text>
+  <text class="d" x="145" y="774" text-anchor="middle">512 MB</text>
+
+  <text class="port" x="254" y="179" text-anchor="end">GP0</text>
+  <text class="port" x="254" y="304" text-anchor="end">IRQ_F2P</text>
+  <text class="port" x="254" y="404" text-anchor="end">HP2</text>
+  <text class="port" x="254" y="634" text-anchor="end">HP0</text>
+
+  <!-- ============================================================ PL -->
+  <rect class="pl" x="285" y="95" width="1485" height="760" rx="14"/>
+  <text class="h15" x="300" y="122">PL · FPGA fabric (125 MHz)</text>
+
+  <!-- ================ Xilinx IP column -->
+  <rect class="ip" x="305" y="150" width="170" height="72" rx="8"/>
+  <text class="h13" x="390" y="176" text-anchor="middle">AXI Interconnect</text>
+  <text class="d"   x="390" y="195" text-anchor="middle">GP0 · AXI-Lite</text>
+  <text class="lbl" x="390" y="212" text-anchor="middle">ctrl_regs, DMA 0/1 registers</text>
+
+  <rect class="ip" x="305" y="275" width="170" height="72" rx="8"/>
+  <text class="h13" x="390" y="300" text-anchor="middle">irq_concat</text>
+  <text class="lbl" x="390" y="318" text-anchor="middle">In0 ctrl_regs (ID 61)</text>
+  <text class="lbl" x="390" y="334" text-anchor="middle">In1–3 DMA 0/1 (IDs 62–64)</text>
+
+  <rect class="ip" x="305" y="375" width="170" height="70" rx="8"/>
+  <text class="h13" x="390" y="403" text-anchor="middle">AXI SmartConnect</text>
+  <text class="d"   x="390" y="423" text-anchor="middle">HP2 · B in</text>
+
+  <rect class="ip" x="305" y="605" width="170" height="70" rx="8"/>
+  <text class="h13" x="390" y="633" text-anchor="middle">AXI SmartConnect</text>
+  <text class="d"   x="390" y="653" text-anchor="middle">HP0 · A in, C out</text>
+
+  <!-- ================ DMAs -->
+  <rect class="ip" x="520" y="375" width="180" height="70" rx="8"/>
+  <text class="h13" x="610" y="400" text-anchor="middle">AXI DMA 1</text>
+  <text class="f"   x="610" y="417" text-anchor="middle">axi_dma_1</text>
+  <text class="d"   x="610" y="434" text-anchor="middle">MM2S: B in</text>
+
+  <rect class="ip" x="520" y="495" width="180" height="240" rx="8"/>
+  <text class="lbl" x="692" y="523" text-anchor="end">MM2S: A in</text>
+  <text class="h13" x="610" y="612" text-anchor="middle">AXI DMA 0</text>
+  <text class="f"   x="610" y="630" text-anchor="middle">axi_dma_0</text>
+  <text class="lbl" x="610" y="648" text-anchor="middle">simple mode, 128-bit</text>
+  <text class="lbl" x="692" y="693" text-anchor="end">S2MM: C out</text>
+
+  <!-- ================ ctrl_regs (updated) -->
+  <rect class="rtl" x="755" y="140" width="170" height="115" rx="8"/>
+  <text class="h"  x="840" y="168" text-anchor="middle">ctrl_regs</text>
+  <text class="f"  x="840" y="185" text-anchor="middle">mm_axil_regs.v</text>
+  <text class="d"  x="840" y="205" text-anchor="middle">registers 0x00–0x74</text>
+  <text class="d"  x="840" y="222" text-anchor="middle">IMEM window at 0x400</text>
+  <text class="d"  x="840" y="239" text-anchor="middle">interrupt to the PS</text>
+
+  <!-- ================ prog_ctrl (new) -->
+  <rect class="new" x="1030" y="115" width="450" height="150" rx="10"/>
+  <text class="h15" x="1048" y="142">prog_ctrl</text>
+  <text class="f"   x="1130" y="142">mm_prog_ctrl.v</text>
+  <text class="lbl" x="1236" y="142">fetch · decode · check · execute</text>
+
+  <rect class="sub2" x="1046" y="158" width="76" height="54" rx="6"/>
+  <text class="h13" x="1084" y="182" text-anchor="middle">PC</text>
+  <text class="lbl" x="1084" y="200" text-anchor="middle">loop stack ×4</text>
+  <rect class="sub2" x="1140" y="158" width="118" height="54" rx="6"/>
+  <text class="h13" x="1199" y="182" text-anchor="middle">IMEM</text>
+  <text class="lbl" x="1199" y="200" text-anchor="middle">64 × 32 LUTRAM</text>
+  <rect class="sub2" x="1276" y="158" width="90" height="54" rx="6"/>
+  <text class="h13" x="1321" y="182" text-anchor="middle">Decoder</text>
+  <text class="lbl" x="1321" y="200" text-anchor="middle">events ×8</text>
+  <rect class="sub2" x="1384" y="158" width="84" height="54" rx="6"/>
+  <text class="h13" x="1426" y="182" text-anchor="middle">Exceptions</text>
+  <text class="lbl" x="1426" y="200" text-anchor="middle">cause · PC</text>
+  <path class="ctl" d="M1122 185 H1140" marker-end="url(#mc)"/>
+  <path class="ctl" d="M1258 185 H1276" marker-end="url(#mc)"/>
+  <path class="ctl" d="M1366 185 H1384" marker-end="url(#mc)"/>
+  <text class="d" x="1255" y="233" text-anchor="middle" style="font-size:10.8px">CFG MMUL MOV SETS VADD VSUB VMUL VAXPY VSHIFT LOOP WAIT SIGNAL END</text>
+  <text class="d" x="1255" y="251" text-anchor="middle">flags Q15 · TA · PP (ping/pong)  ·  IRQ at END and SIGNAL  ·  WAIT on DMA events</text>
+
+  <!-- ================ loaders / unloader -->
+  <rect class="rtl" x="755" y="375" width="190" height="70" rx="8"/>
+  <text class="h13" x="850" y="400" text-anchor="middle">stream_loader_b</text>
+  <text class="f"   x="850" y="417" text-anchor="middle">mm_axis_loader.v</text>
+  <text class="lbl" x="850" y="434" text-anchor="middle">rows → BRAM · done = event 7</text>
+
+  <rect class="rtl" x="755" y="495" width="190" height="70" rx="8"/>
+  <text class="h13" x="850" y="520" text-anchor="middle">stream_loader_a</text>
+  <text class="f"   x="850" y="537" text-anchor="middle">mm_axis_loader.v</text>
+  <text class="lbl" x="850" y="554" text-anchor="middle">rows → BRAM · done = event 6</text>
+
+  <rect class="rtl" x="755" y="665" width="190" height="70" rx="8"/>
+  <text class="h13" x="850" y="690" text-anchor="middle">stream_unloader</text>
+  <text class="f"   x="850" y="707" text-anchor="middle">mm_axis_unloader.v</text>
+  <text class="d"   x="850" y="724" text-anchor="middle">BRAM rows → stream</text>
+
+  <!-- ================ BRAMs -->
+  <rect class="ip" x="995" y="375" width="140" height="70" rx="8"/>
+  <text class="h13" x="1065" y="400" text-anchor="middle">Matrix B BRAM</text>
+  <text class="d"   x="1065" y="417" text-anchor="middle">512 × 128 bit</text>
+  <text class="f"   x="1065" y="434" text-anchor="middle">bram_matrix_b</text>
+
+  <rect class="ip" x="995" y="495" width="140" height="70" rx="8"/>
+  <text class="h13" x="1065" y="520" text-anchor="middle">Matrix A BRAM</text>
+  <text class="d"   x="1065" y="537" text-anchor="middle">512 × 128 bit</text>
+  <text class="f"   x="1065" y="554" text-anchor="middle">bram_matrix_a</text>
+
+  <rect class="ip" x="995" y="665" width="140" height="70" rx="8"/>
+  <text class="h13" x="1065" y="690" text-anchor="middle">Matrix C BRAM</text>
+  <text class="d"   x="1065" y="707" text-anchor="middle">512 × 128 bit</text>
+  <text class="f"   x="1065" y="724" text-anchor="middle">bram_matrix_c</text>
+
+  <!-- ================ sequencer -->
+  <rect class="upd" x="1195" y="375" width="165" height="190" rx="8"/>
+  <text class="h"  x="1278" y="402" text-anchor="middle">sequencer</text>
+  <text class="f"  x="1278" y="420" text-anchor="middle">mm_tile_ctrl.v</text>
+  <text class="d"  x="1278" y="447" text-anchor="middle">8×8 tiling</text>
+  <text class="d"  x="1278" y="465" text-anchor="middle">1 A row + 1 B row</text>
+  <text class="d"  x="1278" y="482" text-anchor="middle">per clock</text>
+  <text class="d"  x="1278" y="508" text-anchor="middle">C row address</text>
+  <text class="d"  x="1278" y="525" text-anchor="middle">to write_back</text>
+  <text class="lbl" x="1278" y="550" text-anchor="middle">BRAM port B, shared</text>
+
+  <!-- ================ transpose_feed -->
+  <rect class="upd" x="1415" y="375" width="165" height="190" rx="8"/>
+  <text class="h"  x="1498" y="402" text-anchor="middle">transpose_feed</text>
+  <text class="f"  x="1498" y="420" text-anchor="middle">mm_transpose_feed.v</text>
+  <text class="d"  x="1498" y="447" text-anchor="middle">8 A rows →</text>
+  <text class="d"  x="1498" y="465" text-anchor="middle">8 A columns</text>
+  <text class="d"  x="1498" y="482" text-anchor="middle">double buffer</text>
+  <text class="d"  x="1498" y="508" text-anchor="middle">TA: pass-through</text>
+
+  <!-- ================ PE array -->
+  <rect class="upd" x="1415" y="615" width="335" height="190" rx="8"/>
+  <text class="h"  x="1432" y="642">pe_array_8x8</text>
+  <text class="f"  x="1432" y="660">mm_pe_array.v · mm_pe.v</text>
+  <text class="d"  x="1432" y="686">64 × DSP48 multiply-add</text>
+  <text class="d"  x="1432" y="703">PE(i,j) += a[i] · b[j]</text>
+  <text class="d"  x="1432" y="720">shadow registers: read-out</text>
+  <text class="d"  x="1432" y="737">while the next tile computes</text>
+  <text class="dg" x="1432" y="763">row 0 = 8 vector lanes</text>
+  <text class="dg" x="1432" y="780">A·B + C per lane, no extra DSP</text>
+  <g id="grid">
+    <rect class="pel" x="1612" y="650" width="13" height="13" rx="2"/>
+    <rect class="pel" x="1628" y="650" width="13" height="13" rx="2"/>
+    <rect class="pel" x="1644" y="650" width="13" height="13" rx="2"/>
+    <rect class="pel" x="1660" y="650" width="13" height="13" rx="2"/>
+    <rect class="pel" x="1676" y="650" width="13" height="13" rx="2"/>
+    <rect class="pel" x="1692" y="650" width="13" height="13" rx="2"/>
+    <rect class="pel" x="1708" y="650" width="13" height="13" rx="2"/>
+    <rect class="pel" x="1724" y="650" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1612" y="666" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1628" y="666" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1644" y="666" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1660" y="666" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1676" y="666" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1692" y="666" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1708" y="666" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1724" y="666" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1612" y="682" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1628" y="682" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1644" y="682" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1660" y="682" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1676" y="682" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1692" y="682" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1708" y="682" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1724" y="682" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1612" y="698" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1628" y="698" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1644" y="698" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1660" y="698" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1676" y="698" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1692" y="698" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1708" y="698" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1724" y="698" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1612" y="714" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1628" y="714" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1644" y="714" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1660" y="714" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1676" y="714" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1692" y="714" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1708" y="714" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1724" y="714" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1612" y="730" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1628" y="730" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1644" y="730" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1660" y="730" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1676" y="730" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1692" y="730" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1708" y="730" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1724" y="730" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1612" y="746" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1628" y="746" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1644" y="746" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1660" y="746" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1676" y="746" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1692" y="746" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1708" y="746" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1724" y="746" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1612" y="762" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1628" y="762" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1644" y="762" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1660" y="762" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1676" y="762" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1692" y="762" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1708" y="762" width="13" height="13" rx="2"/>
+    <rect class="pe" x="1724" y="762" width="13" height="13" rx="2"/>
+  </g>
+
+  <!-- ================ vector_unit -->
+  <rect class="new" x="995" y="280" width="240" height="88" rx="8"/>
+  <text class="h13" x="1010" y="300">vector_unit</text>
+  <text class="f"   x="1010" y="315">mm_vector_unit.v</text>
+  <text class="d"   x="1010" y="331">MOV: rows A ⇄ B ⇄ C, 1 row / clock</text>
+  <text class="d"   x="1010" y="346">VADD VSUB VMUL VAXPY on PE row 0</text>
+  <text class="lbl" x="1010" y="361">VSHIFT: shifted copies on chip</text>
+  <path class="ctl" d="M1100 265 V280" marker-start="url(#mc)" marker-end="url(#mc)"/>
+  <path d="M1185 368 V700" stroke="#2e7d32" stroke-width="2.4" fill="none"/>
+  <!-- lanes: x / y rows to PE row 0, 8 results back -->
+  <path class="lane" d="M1235 352 H1760 V656 H1740" marker-start="url(#mg)" marker-end="url(#mg)"/>
+  <text class="dg" x="1750" y="345" text-anchor="end">lanes: x, b, c → PE row 0 · 8 results back</text>
+  <circle cx="1185" cy="410" r="5" fill="#2e7d32"/>
+  <circle cx="1185" cy="530" r="5" fill="#2e7d32"/>
+  <circle cx="1185" cy="700" r="5" fill="#2e7d32"/>
+
+  <!-- ================ write_back -->
+  <rect class="upd" x="1195" y="655" width="165" height="100" rx="8"/>
+  <text class="h"   x="1278" y="679" text-anchor="middle">write_back</text>
+  <text class="f"   x="1278" y="696" text-anchor="middle">mm_writeback.v</text>
+  <text class="d"   x="1278" y="714" text-anchor="middle">round · &gt;&gt;15 · saturate</text>
+  <text class="lbl" x="1278" y="731" text-anchor="middle">start, Q15 from prog_ctrl</text>
+  <text class="lbl" x="1278" y="747" text-anchor="middle">BRAM port A, shared</text>
+
+  <!-- ============================================================ connections -->
+  <!-- PS <-> PL -->
+  <path class="ctl"  d="M190 185 H305" marker-end="url(#mc)"/>
+  <path class="irq"  d="M305 310 H119 V259" marker-end="url(#mi)"/>
+  <path class="data" d="M150 700 V410 H305" marker-end="url(#md)"/>
+  <path class="data" d="M200 700 V640 H305" marker-start="url(#md)" marker-end="url(#md)"/>
+
+  <!-- AXI-Lite to ctrl_regs, interrupt from ctrl_regs -->
+  <path class="ctl" d="M475 185 H755" marker-end="url(#mc)"/>
+  <text class="lbl" x="615" y="179" text-anchor="middle">AXI-Lite (registers)</text>
+  <path class="irq" d="M790 255 V300 H475" marker-end="url(#mi)"/>
+  <text class="lbl" x="700" y="294" text-anchor="middle">irq</text>
+
+  <!-- SmartConnect <-> DMA -->
+  <path class="data" d="M475 410 H520" marker-end="url(#md)"/>
+  <path class="data" d="M475 640 H520" marker-start="url(#md)" marker-end="url(#md)"/>
+
+  <!-- DMA <-> loaders / unloader -->
+  <path class="data" d="M700 410 H755" marker-end="url(#md)"/>
+  <text class="lbl" x="727" y="403" text-anchor="middle">AXIS</text>
+  <path class="data" d="M700 530 H755" marker-end="url(#md)"/>
+  <text class="lbl" x="727" y="523" text-anchor="middle">AXIS</text>
+  <path class="data" d="M755 700 H700" marker-end="url(#md)"/>
+  <text class="lbl" x="727" y="693" text-anchor="middle">AXIS</text>
+
+  <!-- loaders -> BRAM (port A), BRAM C -> unloader (port B) -->
+  <path class="data" d="M945 410 H995" marker-end="url(#md)"/>
+  <text class="lbl" x="970" y="403" text-anchor="middle">port A</text>
+  <path class="data" d="M945 530 H995" marker-end="url(#md)"/>
+  <text class="lbl" x="970" y="523" text-anchor="middle">port A</text>
+  <path class="data" d="M995 700 H945" marker-end="url(#md)"/>
+  <text class="lbl" x="970" y="693" text-anchor="middle">port B</text>
+
+  <!-- ctrl_regs <-> prog_ctrl -->
+  <text class="lbl" x="977" y="148" text-anchor="middle">IMEM write</text>
+  <text class="lbl" x="977" y="162" text-anchor="middle">RUN · ABORT</text>
+  <path class="ctl" d="M925 170 H1030" marker-end="url(#mc)"/>
+  <path class="ctl" d="M1030 230 H925" marker-end="url(#mc)"/>
+  <text class="lbl" x="977" y="246" text-anchor="middle">status · PC</text>
+  <text class="lbl" x="977" y="259" text-anchor="middle">cause · irq</text>
+
+  <!-- prog_ctrl <-> sequencer -->
+  <path class="ctl" d="M1258 265 V375" marker-end="url(#mc)"/>
+  <text class="lbl" x="1310" y="300">↓ start · M N K · bases · TA · Q15</text>
+  <path class="ctl" d="M1300 375 V265" marker-end="url(#mc)"/>
+  <text class="lbl" x="1310" y="316">↑ done · busy</text>
+
+  <!-- BRAM A/B (port B) -> sequencer -> transpose -> PE array -->
+  <path class="data" d="M1135 410 H1195" marker-end="url(#md)"/>
+  <text class="lbl" x="1165" y="403" text-anchor="middle">port B</text>
+  <path class="data" d="M1135 530 H1195" marker-end="url(#md)"/>
+  <text class="lbl" x="1165" y="523" text-anchor="middle">port B</text>
+  <path class="data" d="M1360 470 H1415" marker-end="url(#md)"/>
+  <text class="lbl" x="1388" y="463" text-anchor="middle">rows</text>
+  <path class="data" d="M1498 565 V615" marker-end="url(#md)"/>
+  <text class="lbl" x="1508" y="594">a_vec + b_vec (8 + 8 × 16 bit)</text>
+
+  <!-- PE array -> write_back -> BRAM C; sequencer control -->
+  <path class="data" d="M1415 700 H1360" marker-end="url(#md)"/>
+  <text class="lbl" x="1388" y="693" text-anchor="middle">8 × 48 b</text>
+  <path class="data" d="M1195 700 H1135" marker-end="url(#md)"/>
+  <text class="lbl" x="1165" y="693" text-anchor="middle">port A</text>
+  <path class="ctl" d="M1278 565 V655" marker-end="url(#mc)"/>
+  <text class="lbl" x="1270" y="606" text-anchor="end">C address</text>
+  <path class="ctl" d="M1415 630 H1330 V565" marker-end="url(#mc)"/>
+  <text class="lbl" x="1374" y="623" text-anchor="middle">tile ready</text>
+
+  <!-- ============================================================ legend -->
+  <rect class="ps"  x="30"  y="880" width="22" height="14" rx="3"/>
+  <text class="d" x="60"  y="892">Zynq PS</text>
+  <rect class="ip"  x="150" y="880" width="22" height="14" rx="3"/>
+  <text class="d" x="180" y="892">Xilinx IP</text>
+  <rect class="rtl" x="270" y="880" width="22" height="14" rx="3"/>
+  <text class="d" x="300" y="892">interface, DMA streams</text>
+  <rect class="upd" x="450" y="880" width="22" height="14" rx="3"/>
+  <text class="d" x="480" y="892">matrix engine</text>
+  <rect class="new" x="590" y="880" width="22" height="14" rx="3"/>
+  <text class="d" x="620" y="892">control, vector unit</text>
+  <circle cx="770" cy="887" r="5" fill="#2e7d32"/>
+  <text class="d" x="780" y="892">shared BRAM port</text>
+
+  <path class="data" d="M900 887 H940" marker-end="url(#md)"/>
+  <text class="d" x="950" y="892">data: AXI4 / AXI-Stream, 128-bit rows</text>
+  <path class="ctl"  d="M1200 887 H1240" marker-end="url(#mc)"/>
+  <text class="d" x="1250" y="892">control</text>
+  <path class="irq"  d="M1315 887 H1355" marker-end="url(#mi)"/>
+  <text class="d" x="1365" y="892">interrupt</text>
+  <path class="lane" d="M1440 887 H1480" marker-end="url(#mg)"/>
+  <text class="d" x="1490" y="892">vector lanes</text>
+  <rect class="pel" x="1585" y="880" width="13" height="13" rx="2"/>
+  <text class="d" x="1606" y="892">PE row 0 = lanes</text>
+
+  <text class="d" x="30" y="930">Implementation (Vivado 2020.1): timing met at 125 MHz — WNS +0.133 ns, WHS +0.019 ns · 13,611 LUTs (77%) · 20,789 registers (59%) · 64 DSP48 (80%) · 19.5 BRAM tiles (33%) · 2.02 W on-chip</text>
+  <text class="d" x="30" y="952">Addresses: ctrl_regs 0x43C0_0000 (registers 0x00–0x74, IMEM +0x400) · AXI DMA 0 0x4040_0000 · AXI DMA 1 0x4041_0000</text>
+</svg>

@@ -1,12 +1,11 @@
 # SIMD Processor on Zynq-7010: final version (v2.8)
 
 This page is the final record of the project: what was built, how we got there,
-how it was tested, the measured results, how to reproduce everything, and how the
-Git branches will be consolidated. The detailed design reference (register map,
-instruction set, data path) stays in [`README.md`](README.md).
+how it was tested, the measured results and how to reproduce everything. The
+overview is in [`README.md`](README.md); the detailed design reference (register
+map, instruction set, data path) is in [`docs/DESIGN.md`](docs/DESIGN.md).
 
-`main` holds the final state (v2.8), fast-forwarded from branch `v2.8-final` on
-2026-11-26 (see [Branch plan](#7-branch-plan)).
+`main` holds the final version (see [Version history in Git](#7-version-history-in-git)).
 
 ## 1. Final design at a glance
 
@@ -74,7 +73,7 @@ Two side branches were tried and are kept only as history:
   lanes instead: same speed, no extra DSPs, and the 16 DSPs left free stay
   available. The `dev` v2.5 was never board-tested.
 - The v2.7 loop logic was written on `dev` and ported onto the PE-row v2.5
-  (commit 0b6597a), where it was tested.
+  (commit fece364), where it was tested.
 
 ### Hardware / software split (final)
 
@@ -213,40 +212,27 @@ programs on a PC without the board).
 | `scripts/` | Vivado project, block design, bitstream and test scripts |
 | `boards/` | Digilent board files (original Zybo and Zybo Z7-10) |
 | `hw/` | prebuilt XSA files (v2.2, v2.5, **v2.8**) and the v2.8 bitstream |
-| `sw/` | driver, ISA header, board tests, `lms/` (Block-LMS), `bf/` (beamforming), `host/` (C model) |
+| `sw/` | driver, ISA header, board tests, `lms/` (Block-LMS), `bf/` (beamforming), `demo8/` (8×8 demos with hand-written data), `host/` (C model) |
+| `vitis_src/` | ready-to-import Vitis application folders (8-tap and 16-tap Block-LMS, 32×32×32 timing) |
 | `results/sim/` | final xsim logs of all 8 testbenches + summary |
 | `results/impl/` | v2.8 timing, utilization and power reports |
 | `results/board_v28/` | UART logs of the v2.8 board tests |
 | `sw/bf/results/` | UART logs of the 7 beamforming cases + figures |
-| `docs/` | block diagrams and the group report `SIMD_Processor_Final_Report.pdf` |
+| `docs/` | final architecture diagram, design reference `DESIGN.md`, block diagrams of earlier versions and the group report `SIMD_Processor_Final_Report.pdf` |
 | `demo/` | one-command beamforming demo without the Vitis IDE: `run_demo.bat` / `run_demo.ps1` (data → build → board → check → plots), `DEMO_STEPS.md`, the demo guide `Beamforming_Demo_Guide.pdf`, a copy of the BSP |
 
-## 7. Branch plan
+## 7. Version history in Git
 
-Branches (2026-11-26):
+The commits on `main` are the development steps in order (v1 → v2 → … → v2.8 →
+beamforming), each with its simulation, implementation and board results.
 
-| Branch | Contents | Status |
-|---|---|---|
-| **`main`** | **final v2.8** (fast-forwarded from `v2.8-final`) | **final** |
-| `v2.8-final` | same commits as `main` | can be deleted |
-| `dev` | v2.4 + a different v2.5 (separate 8-DSP vector unit) + v2.7 | not board-tested; not used in the final design |
-| `v2.5-pe-row` | v2.5 (PE-row lanes) → v2.7 → v2.8 → beamforming | already deleted on GitHub; all its commits are in `main` |
-| tag `v1` | v1 (Cannon) | kept |
-
-Done: `v2.8-final` merged into `main` (fast-forward, no conflicts).
-
-Still open, once the team agrees:
-
-1. Tag the final version: `v2.8`.
-2. Keep the untested `dev` work as a tag before deleting the branch, so nothing is
-   lost: `archive/dev-v2.5-8dsp` (points at 47bdf95).
-3. Delete `dev` and `v2.8-final`; `main` is then the only branch.
-
-```bash
-git tag v2.8 origin/main && git push origin v2.8
-git tag archive/dev-v2.5-8dsp origin/dev && git push origin archive/dev-v2.5-8dsp
-git push origin --delete dev v2.8-final
-```
+| Ref | Contents |
+|---|---|
+| **`main`** | **final version** (v2.8 hardware + beamforming) |
+| tag `v1` | v1: Cannon dataflow, one DMA, 100 MHz, tested on the board |
+| `v2.8-final` | the final version before the last clean-up of comments and documentation |
+| `dev` | an alternative v2.5 with a separate 8-DSP vector unit; not board-tested, not part of the final design |
+| `dev-v2.9` | work after the final version: vector operations on any length; not part of the results above |
 
 ## 8. Limits and possible next steps
 
