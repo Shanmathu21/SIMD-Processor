@@ -1,9 +1,5 @@
 /* ==========================================================================
- * test_irq.c - v2.1 board test: the accelerator driven by INTERRUPTS
- *
- * Software only, runs on the v2 bitstream. Vitis 2020.1: empty application,
- * src/ = test_irq.c + simd_drv.c + simd_drv.h + mm_accel.h (no other main()).
- * Build with -O2. UART 115200 baud.
+ * test_irq.c - board test: the accelerator driven by interrupts
  *
  *   TEST 1  8x8 integer, B = identity -> C must equal A
  *   TEST 2  64x64x64 Q15 against the ARM result (bit-exact)
@@ -13,6 +9,7 @@
  *           ARM prepares job j+1 while the accelerator computes job j,
  *           compared with doing the two one after the other
  *   at the end: interrupt counts per source must match the work done
+ * Needs simd_drv.c/.h, mm_accel.h; build with -O2; UART 115200.
  * ========================================================================== */
 #include <stdio.h>
 #include <stdint.h>

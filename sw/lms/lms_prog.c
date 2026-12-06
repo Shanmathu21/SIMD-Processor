@@ -1,49 +1,16 @@
 /* ==========================================================================
- * lms_prog.c - Block-LMS on the accelerator: v2 flow vs v2.4 program flow
- *              vs v2.7 stream (all blocks from one RUN)
- *              vs v2.8 stream (Xaug built on chip with VSHIFT)
+ * lms_prog.c - Block-LMS on the accelerator, run in four flows and compared
  *
- * Needs the v2.4 bitstream; flow (c) needs v2.7 (skipped otherwise). Vitis: put THIS file, lms_data.h (from
- * gen_lms_data.py), ../simd_drv.c, ../simd_drv.h, ../simd_isa.h and
- * ../mm_accel.h in the application's src/ (no other main()). -O2, UART 115200.
- *
- * The maths is the same as lms_test.c (P taps, block L, sub-blocks of LS):
- *   step 1   r = Xaug^T [w ; -1] = y - d     MMUL, TA      (LS x 8)
- *   step 2   g = X r                          MMUL          (P x 8)
- *   step 3   w = [I/2 I/2 -mu*I ..] [w ; w ; g ..]          (P x 8)
- *
- * (a) v2 flow     : the ARM starts every multiply and moves r, g and w
- *                   C BRAM -> DDR -> B BRAM with the DMAs (4 + 5S transfers)
- * (b) v2.4 flow   : the whole block is a PROGRAM; MOV copies r, g and w
- *                   from Matrix C to Matrix B inside the PL. Per block the
- *                   ARM only loads Xaug (S transfers) and reads r and w for
- *                   monitoring / checking (S + 1 transfers).
- * (c) v2.7 stream : ONE program for all NB blocks (LOOP). Each sub-block
- *                   WAITs until its Xaug has arrived (DMA event 6), uses
- *                   Matrix A rows 0 or 256 (ping/pong), and SIGNALs when
- *                   it no longer needs that half. Meanwhile the ARM builds
- *                   and loads the next Xaug into the other half. Per block
- *                   the ARM only loads Xaug; w is read once at the end.
- * (d) v2.8 stream : as (c), but the ARM sends only the new samples (d and
- *                   the x window, 2*LS + P values instead of (P+8)*LS) and
- *                   the program builds Xaug in Matrix A with VSHIFT.
- *
- * Program for one sub-block s (entry address ENTRY(s)):
- *     CFG  LS, 8, KX
- *     MMUL Q15|TA  C[C1] = A[XA] * B[W1]          r
- *     MOV  B[R]          <- C[C1], LS rows
- *     CFG  P, 8, LS
- *     MMUL Q15     C[C2] = A[XA] * B[R]           g
- *     MOV  B[U+(2+s)P]   <- C[C2], P rows
- *     END                                          (not after the last s:
- *   the last sub-block continues with the update)
- *     CFG  P, 8, K3
- *     MMUL Q15     C[C3] = A[A3] * B[U]           new w
- *     MOV  B[W1] <- C[C3];  MOV B[U] <- C[C3];  MOV B[U+P] <- C[C3]
- *     END
- *
- * Both flows are checked bit-exact against the ARM reference after every
- * block, and the final weights against the Python model (lms_w_expect).
+ * (a) the ARM starts every multiply and moves r, g, w C -> DDR -> B by DMA
+ * (b) one program per block; MOV keeps r, g, w inside the PL
+ * (c) stream: all blocks from one RUN (LOOP, WAIT, SIGNAL, ping/pong)
+ * (d) as (c), but the ARM sends only the new samples; VSHIFT builds Xaug
+ * The output calls them v2 flow, v2.4 program, v2.7 stream and v2.8 stream.
+ * Maths and BRAM map as in lms_test.c. (a) and (b) are checked bit-exact
+ * against the ARM after every block, (c) and (d) after the last one; the
+ * final weights of (b)-(d) also against the Python model (lms_w_expect).
+ * Needs lms_data.h (gen_lms_data.py), ../simd_drv.c/.h, ../simd_isa.h,
+ * ../mm_accel.h; -O2; UART 115200.
  * ========================================================================== */
 #include <stdio.h>
 #include <stdint.h>
@@ -222,7 +189,7 @@ static void hw_reset_state(void)
     CHK(simd_load(SIMD_MAT_B, w_buf, P, U_BASE + P), "load w");
 }
 
-/* ============================================================ (a) v2 flow: ARM drives every step */
+/* ============================================================ (a) ARM drives every step */
 static double block_v2(int b)
 {
     double err = 0.0;
@@ -249,7 +216,7 @@ static double block_v2(int b)
     return err / L;
 }
 
-/* ============================================================ (b) v2.4 flow: one program per block */
+/* ============================================================ (b) one program per block */
 static int build_program(void)
 {
     int n = 0;
@@ -293,7 +260,7 @@ static double block_v24(int b)
 }
 
 
-/* ============================================================ (c) v2.7 stream: one RUN, all blocks */
+/* ============================================================ (c) stream: one RUN, all blocks */
 static const char *stream_problem(void)
 {
     if (simd_hw_minor() < 7)                      return "needs the v2.7 bitstream";
@@ -362,7 +329,7 @@ static XTime run_stream(uint32_t *cycles)
     return t1 - t0;
 }
 
-/* ============================================================ (d) v2.8 stream: Xaug built on chip (VSHIFT) */
+/* ============================================================ (d) stream: Xaug built on chip (VSHIFT) */
 /* Per sub-block the ARM sends only the new samples, one staging buffer of
  * 2*LS + P values: [ d(n0 .. n0+LS-1) | x(n0-P .. n0+LS-1) ]  (17 rows for
  * P = 8, LS = 64) into Matrix B rows ST_BASE (ping) / ST_BASE + 256 (pong).
@@ -486,7 +453,7 @@ int main(void)
     XTime_GetTime(&t1);
     t_arm = t1 - t0;
 
-    /* ---------------- (a) v2 flow */
+    /* ---------------- (a) ARM drives every step */
     hw_reset_state();
     simd_get_stats(&s0);
     XTime_GetTime(&t0);
@@ -500,7 +467,7 @@ int main(void)
     irq_v2 = (s1.irq_done - s0.irq_done) + (s1.irq_load_a - s0.irq_load_a) +
              (s1.irq_load_b - s0.irq_load_b) + (s1.irq_unload - s0.irq_unload);
 
-    /* ---------------- (b) v2.4 program flow */
+    /* ---------------- (b) one program per block */
     words = build_program();
     CHK(simd_prog_load(prog, words), "program load");
     hw_reset_state();
@@ -545,7 +512,7 @@ int main(void)
            (unsigned long)mm_clk_mhz());
     printf("speed-up v2.4 vs v2 flow: %.2fx\r\n", t_v24 ? (double)t_v2 / t_v24 : 0.0);
 
-    /* ---------------- (c) v2.7 stream */
+    /* ---------------- (c) stream, one RUN */
     {
         const char *why = stream_problem();
         if (why) {
@@ -575,7 +542,7 @@ int main(void)
         }
     }
 
-    /* ---------------- (d) v2.8 stream, Xaug built on chip */
+    /* ---------------- (d) stream, Xaug built on chip */
     {
         const char *why = v28_problem();
         if (why) {

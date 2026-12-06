@@ -1,46 +1,15 @@
 `timescale 1ns/1ps
 // ============================================================================
-// tb_mm_prog_system (v2.2 / v2.4 / v2.5 / v2.7) - program mode through the whole PL datapath
-//
+// tb_mm_prog_system - program mode through the whole PL datapath
 // Same set-up as tb_mm_accel_system (BFMs for the PS and the DMAs), but the
-// multiplies are run by a PROGRAM in the instruction memory:
-//   1  one MMUL program, bit-exact result, one interrupt
-//   2  three MMULs (different sizes, TA, integer + saturation) in ONE program,
-//      one interrupt for all, PROG_STATUS.SAT = OR of the three
-//   3  64x64x64 program: cycles = register mode + a few clocks
-//   4  every exception: illegal opcode, TRAP, bad size, does not fit,
-//      wrong operand memory, reserved flag, CFG flags, PC overflow, ABORT;
-//      writes to IMEM and register START ignored while a program runs
-//   5  register mode (v2) still works after programs
-//  v2.4 (MOV in the vector_unit, PROG_ENTRY):
-//   6  MMUL -> MOV C->B -> MMUL: the second multiply uses the first result
-//      without leaving the PL (C2 = A * (A * B)), one interrupt
-//   7  MOV in all six directions (A->B, B->A, A->C, C->B, B->C, C->A)
-//   8  full-memory MOV (64 slots = 512 rows), clocks per row
-//   9  MOV exceptions: same memory, scalar memory, flags, 0 slots,
-//      destination / source past the end, more than 64 slots
-//  10  two programs resident: RUN at PROG_ENTRY, entry beyond IMEM faults
-//  v2.5 (vector lanes on PE row 0):
-//  11  VADD, VSUB, VMUL, VAXPY bit-exact, shared port, in place, throughput,
-//      vector exceptions
-//  12  MMUL -> VADD -> MMUL in one program (PE row 0 switches roles)
-//  v2.7 (LOOP, WAIT, SIGNAL, PP):
-//  13  LOOP + SIGNAL: 5 passes, 5 signals, the program keeps running
-//  14  nested loops: shared end address, different ends, 4 levels
-//  15  streaming: 4 chunks, each WAITs for its DMA load (event 6), MMUL and
-//      MOV with PP alternate between the BRAM halves, SIGNAL frees a half,
-//      the testbench loads chunk k after SIGNAL k-2 (ping/pong)
-//  16  WAIT blocks until the ARM event, events are counters
-//  17  exceptions: WAIT timeout, 5th nested LOOP, count 0, end before the
-//      LOOP, inner loop past the outer end, event > 7, ABORT during a WAIT
-//  18  v2.5 + v2.7: a VADD with PP inside a streamed loop (the vector
-//      lanes follow the ping/pong halves like MMUL and MOV)
-//  19  v2.8 VSHIFT: shifted copies, PP, exceptions
-//  20  application: the complex Block-LMS beamformer of sw/bf/bf_prog.c
-//      (8 antennas, 8 beams, 3 blocks of 16 snapshots streamed with LOOP,
-//      WAIT, PP and SIGNAL; MMUL TA with K = 24, VSUB A - C -> B), final
-//      weights and the last error block bit-exact against the same integer
-//      maths in the testbench
+// multiplies are run by a program in the instruction memory. Results are
+// checked bit-exact against the same integer maths in the testbench.
+// Tests 1-5    MMUL programs, exceptions, register mode after programs
+//       6-10   MOV in the vector_unit, PROG_ENTRY
+//       11-12  vector lanes on PE row 0 (VADD, VSUB, VMUL, VAXPY)
+//       13-18  LOOP, WAIT, SIGNAL, PP (ping/pong streaming)
+//       19     VSHIFT: shifted copies, PP, exceptions
+//       20     application: complex Block-LMS beamformer of sw/bf/bf_prog.c
 // ============================================================================
 module tb_mm_prog_system;
     localparam int N = 8, DW = 16, DEPTH = 512, RW = 128, MAXE = 64*64, NJ = 4;
@@ -157,7 +126,6 @@ module tb_mm_prog_system;
                                           input int src_mem, input int src_row, input int rows);
         i_mov = enc(OP_MOV, 0, opnd(dst_mem, dst_row), opnd(src_mem, src_row), rows / N);
     endfunction
-    // v2.7
     function automatic logic [31:0] i_mov_pp(input int dst_mem, input int dst_row,
                                              input int src_mem, input int src_row, input int rows);
         i_mov_pp = enc(OP_MOV, F_PP, opnd(dst_mem, dst_row), opnd(src_mem, src_row), rows / N);
@@ -172,7 +140,7 @@ module tb_mm_prog_system;
         i_signal = enc(OP_SIGNAL, 0, n, 0, 0);
     endfunction
 
-    // v2.5 vector instructions: RD = destination, RS1 = x, RS2 = y
+    // vector instructions: RD = destination, RS1 = x, RS2 = y
     function automatic logic [31:0] i_vec(input int op, input int fl, input int dm, input int dr,
                                           input int xm, input int xr, input int ym, input int yr);
         return enc(op, fl, opnd(dm, dr), opnd(xm, xr), opnd(ym, yr));
@@ -195,7 +163,7 @@ module tb_mm_prog_system;
         if (r < -32768) return 16'sh8000;
         return r[DW-1:0];
     endfunction
-    // v2.8 VSHIFT: RD = destination, RS1 = source, RS2 = shift k in values
+    // VSHIFT: RD = destination, RS1 = source, RS2 = shift k in values
     function automatic logic [31:0] i_vshift(input int fl, input int dm, input int dr,
                                              input int sm, input int sr, input int k);
         return enc(OP_VSHIFT, fl, opnd(dm, dr), opnd(sm, sr), k);
@@ -326,7 +294,7 @@ module tb_mm_prog_system;
         if (errors == e0) $display("  PASS  %-44s cause %0d at pc %0d", name, cause, pc);
     endtask
 
-    // v2.7: start a program without waiting (SIGNALs raise the interrupt on the way)
+    // start a program without waiting (SIGNALs raise the interrupt on the way)
     task automatic start_prog();
         bfm.write(IRQ_STAT, 1);
         bfm.write(IRQ_EN, 1);
@@ -545,7 +513,7 @@ module tb_mm_prog_system;
         check_c("5: register-mode START after programs", 0, 0, 16, 16);
         if (errors == e0) $display("  PASS  5: register mode unchanged");
 
-        // ==================================================== v2.4: MOV, PROG_ENTRY
+        // ==================================================== MOV, PROG_ENTRY
         // ---------------------------------------------------- 6: MMUL -> MOV C->B -> MMUL
         e0 = errors;  i0 = n_irq;  s0 = n_seq_start;
         make_job(0, 16, 16, 16, 0, 1, 6000, s1);            // EXP[0] = C1 = A * B
@@ -633,7 +601,7 @@ module tb_mm_prog_system;
         bfm.write(PROG_ENTRY, 0);
         if (errors == e0) $display("  PASS  10: two resident programs, PROG_ENTRY");
 
-        // ---------------------------------------------------- 11: v2.5 vector lanes (PE row 0)
+        // ---------------------------------------------------- 11: vector lanes (PE row 0)
         e0 = errors;
         for (int i = 0; i < 16*N; i++) begin DA[i] = rnd(-20000, 20000); DB[i] = rnd(-20000, 20000); end
         dma_load_ab(0, 16*N, 0, 16*N);                      // x = A rows 0..15, y = B rows 0..15
@@ -736,7 +704,7 @@ module tb_mm_prog_system;
         check_c("12c: MMUL after the vector op",      0, 192, 16, 16);
         if (errors == e0) $display("  PASS  12: PE row 0 switches MMUL -> lanes -> MMUL, %0d cycles", cyc);
 
-        // ==================================================== v2.7: LOOP, WAIT, SIGNAL, PP
+        // ==================================================== LOOP, WAIT, SIGNAL, PP
         // ---------------------------------------------------- 13: LOOP + SIGNAL
         e0 = errors;
         P = {i_loop(5, 1, 0), i_signal(0), i_end()};
@@ -827,7 +795,7 @@ module tb_mm_prog_system;
         bfm.read(EVENT, v);        chk("16: event 5 used up", v[23:20], 0);
         if (errors == e0) $display("  PASS  16: WAIT blocks until the event, events are counters");
 
-        // ---------------------------------------------------- 17: v2.7 exceptions
+        // ---------------------------------------------------- 17: LOOP / WAIT exceptions
         bfm.write(EVENT, 32'h0000_FF00);
         P = {i_wait(4, 1), i_end()};
         expect_fault("17a: WAIT timeout (1024 clocks)", EXC_TIMEOUT, 0);
@@ -857,7 +825,7 @@ module tb_mm_prog_system;
         end
         bfm.write(EVENT, 32'h0000_FF00);
 
-        // ---------------------------------------------------- 18: v2.5 + v2.7: vector op in a stream
+        // ---------------------------------------------------- 18: vector op in a stream
         // C[0|256] = A[0|256] + B[0] with VADD + PP: the lanes on PE row 0 follow the
         // ping/pong halves like MMUL and MOV. Chunk k is loaded after SIGNAL k-2.
         e0 = errors;
@@ -894,7 +862,7 @@ module tb_mm_prog_system;
         if (errors == e0) $display("  PASS  18: VADD with PP in a 4-chunk stream, %0d cycles", cyc);
         bfm.write(EVENT, 32'h0000_FF00);
 
-        // ---------------------------------------------------- 19: v2.8 VSHIFT (shifted row copy)
+        // ---------------------------------------------------- 19: VSHIFT (shifted row copy)
         e0 = errors;
         for (int i = 0; i < 80*N; i++) DA[i] = rnd(-30000, 30000);
         for (int i = 0; i < 8*N; i++)  DB[i] = rnd(-30000, 30000);

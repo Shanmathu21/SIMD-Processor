@@ -1,35 +1,15 @@
 /* ==========================================================================
- * lms_test.c - Block-LMS adaptive filter running on the matrix accelerator (v2)
- *   v2: data for Matrix A goes through DMA 0 (HP0), for Matrix B through
- *   DMA 1 (HP2); the DMAs are driven through their registers (mm_accel.h).
+ * lms_test.c - Block-LMS adaptive filter running on the matrix accelerator
  *
- * Vitis: put THIS file, ../mm_accel.h and lms_data.h (made by
- * gen_lms_data.py) in the application's src/. Do not add test_8x8.c or
- * main.c to the same application (one main() only). UART 115200 baud.
- *
- * ALL arithmetic of the LMS update runs in the accelerator. Each step is
- * written as a matrix multiply (Q15, round, saturate in write_back):
- *
- *   P = taps, L = block length, X = P x L tap-delay matrix (X[k][j] = x[n_j-k])
- *
- *   step 1   r = X^T w - d      MMUL, TA flag.  A^T = Xaug = [ X ; d^T ; 0 ]
- *                               B = [ w ; -1 ]   (-1.0 = -32768 is exact in Q15)
- *   step 2   g = X r            MMUL, same X already in Matrix A BRAM
- *   step 3   w = w - mu * g     MMUL  [ I/2  I/2  -mu*I ] * [ w ; w ; g ]
- *                               (two halves give an exact 1.0)
- *
- *   r = y - d = -e, so step 3 is the usual  w <- w + mu * X * e.
- *   Blocks longer than one hardware call (L > LMS_SUB) are split into
- *   sub-blocks; their g's are summed inside step 3 (more -mu*I columns).
- *
- * Vectors are stored as P x 8 / L x 8 matrices (value in column 0, other
- * columns 0), which is exactly the layout the accelerator writes back, so
- * results go  Matrix C BRAM -> DMA -> DDR -> DMA -> Matrix B BRAM  without
- * the ARM touching them.
- *
- * ARM work per block: copy samples into Xaug (data layout only), start DMAs,
- * write registers. The ARM ALSO runs the same integer maths separately as a
- * bit-exact reference, only to check the hardware and to compare speed.
+ * All arithmetic of the LMS update runs in the accelerator, one matrix
+ * multiply (Q15) per step; the maths is in README.md and in hw_block().
+ * Vectors are stored as P x 8 / L x 8 matrices (value in column 0), the layout
+ * the accelerator writes back, so results go Matrix C BRAM -> DMA -> DDR ->
+ * DMA -> Matrix B BRAM without the ARM touching them. Matrix A data goes
+ * through DMA 0 (HP0), Matrix B data through DMA 1 (HP2); the DMAs are driven
+ * through their registers (mm_accel.h). The ARM runs the same integer maths
+ * as a bit-exact reference, to check the hardware and to compare speed.
+ * Needs lms_data.h (gen_lms_data.py) and ../mm_accel.h; UART 115200.
  * ========================================================================== */
 #include <stdio.h>
 #include <stdint.h>

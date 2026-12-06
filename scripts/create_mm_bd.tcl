@@ -1,19 +1,15 @@
 # ============================================================================
-# create_mm_bd.tcl - block design "mm_system", version 2
-#                                         (sourced by create_mm_project.tcl)
+# create_mm_bd.tcl - block design "mm_system" (sourced by create_mm_project.tcl)
 #
 #  Xilinx IPs : ZYNQ7 Processing System (FCLK0 = 125 MHz, HP0 + HP2),
 #               2 x AXI DMA  (DMA 0: A in + C out on HP0, DMA 1: B in on HP2),
 #               AXI Interconnect (GP0 control), 2 x AXI SmartConnect (HP0, HP2),
 #               3 x Block Memory Generator (Matrix A / B / C BRAM),
 #               Processor System Reset, Concat (interrupts)
-#  Our blocks : ctrl_regs, prog_ctrl (v2.2, loops/events v2.7), vector_unit (v2.4, lanes v2.5), stream_loader_a, stream_loader_b, sequencer,
-#               transpose_feed, pe_array_8x8, write_back, stream_unloader
+#  Our blocks : ctrl_regs, prog_ctrl, vector_unit, stream_loader_a,
+#               stream_loader_b, sequencer, transpose_feed, pe_array_8x8,
+#               write_back, stream_unloader
 #               (module references - each is one box in the diagram)
-#
-#  v2 changes : outer-product PE array (no Cannon, no LUTRAM), double-buffered
-#               transpose, shadow accumulators, one DMA + HP port per input
-#               matrix, 125 MHz, pipelined write-back.
 # ============================================================================
 set bd_name mm_system
 set clk_mhz 125
@@ -155,8 +151,8 @@ connect_bd_intf_net [get_bd_intf_pins write_back/BRAM_C]       [get_bd_intf_pins
 connect_bd_intf_net [get_bd_intf_pins stream_unloader/BRAM_C]  [get_bd_intf_pins bram_matrix_c/BRAM_PORTB]
 
 # ---------------------------------------------------------------- control nets
-# v2.2: ctrl_regs -> prog_ctrl (register mode passes through, program mode
-# takes over) -> sequencer / write_back
+# ctrl_regs -> prog_ctrl (register mode passes through, program mode takes
+# over) -> sequencer / write_back
 foreach p {start dim_m dim_n dim_k a_base b_base c_base ta qshift} { mm_net ctrl_regs/$p prog_ctrl/r_$p }
 foreach p {start dim_m dim_n dim_k a_base b_base c_base ta} { mm_net prog_ctrl/$p sequencer/$p }
 mm_net prog_ctrl/start             write_back/start
@@ -171,18 +167,18 @@ foreach p {imem_rdata prog_running prog_done prog_fault prog_sat prog_pc exc_pc 
     mm_net prog_ctrl/$p ctrl_regs/$p
 }
 mm_net ctrl_regs/prog_entry prog_ctrl/prog_entry
-# v2.7: events / signals / loop depth between ctrl_regs and prog_ctrl; the
+# events / signals / loop depth between ctrl_regs and prog_ctrl; the
 # loaders report finished DMA transfers (events 6 and 7 for WAIT)
 foreach p {ev_inc ev_clr sig_clr} { mm_net ctrl_regs/$p prog_ctrl/$p }
 foreach p {ev_count sig_flags sig_count prog_waiting loop_depth} { mm_net prog_ctrl/$p ctrl_regs/$p }
 mm_net stream_loader_a/load_done prog_ctrl/load_a_done
 mm_net stream_loader_b/load_done prog_ctrl/load_b_done
 
-# v2.4: vector_unit (MOV). Commands from prog_ctrl; it shares the compute-side
-# BRAM ports through the sequencer (A, B port B) and write_back (C port A).
+# vector_unit (MOV, VSHIFT, vector ops): commands from prog_ctrl; it shares the
+# compute-side BRAM ports through the sequencer (A, B port B) and write_back (C port A).
 foreach p {vu_start vu_src_mem vu_src_row vu_dst_mem vu_dst_row vu_rows} { mm_net prog_ctrl/$p vector_unit/$p }
 foreach p {vu_busy vu_done} { mm_net vector_unit/$p prog_ctrl/$p }
-# v2.5: vector instructions run on PE row 0 of the PE array (8 lanes)
+# vector instructions run on PE row 0 of the PE array (8 lanes)
 foreach p {vu_op vu_q15 vu_scalar vu_y_mem vu_y_row vu_shift} { mm_net prog_ctrl/$p vector_unit/$p }
 mm_net vector_unit/vu_sat prog_ctrl/vu_sat
 foreach p {vmode lane_v lane_x lane_b lane_c} { mm_net vector_unit/$p pe_array_8x8/$p }

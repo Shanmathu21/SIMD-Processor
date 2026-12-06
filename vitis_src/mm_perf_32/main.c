@@ -1,10 +1,5 @@
 /* ==========================================================================
- * main.c - v2 performance test of the matrix-multiply accelerator
- *
- * Use in Vitis: empty application, add THIS file and mm_accel.h to src/
- * (not test_8x8.c or lms_test.c - one main() only). UART 115200 baud.
- * For fair ARM timings build with -O2 (Release, or C/C++ Build Settings ->
- * Optimization -O2); the Debug default -O0 makes the ARM about 7x slower.
+ * main.c - performance test of the matrix-multiply accelerator
  *
  * PART 1  one M1 x N1 x K1 multiply (64x64x64 by default), time of each step:
  *         load A then B (one after the other)  vs  A and B at the same time
@@ -13,6 +8,7 @@
  *         without overlap  vs  BRAM ping/pong (next A/B load and previous C
  *         unload run while the array computes).
  * Every result is checked against the ARM.
+ * Needs mm_accel.h; build with -O2 (fair ARM timings); UART 115200.
  * ========================================================================== */
 #include <stdio.h>
 #include <stdint.h>
@@ -144,7 +140,7 @@ int main(void)
 
     /* ================= PART 1: one M1 x N1 x K1 multiply, step by step ================= */
     printf("\r\nPART 1: %dx%dx%d, time of each step\r\n", M1, N1, K1);
-    /* (a) A then B, one DMA at a time - like v1 */
+    /* (a) A then B, one DMA at a time */
     XTime_GetTime(&t0);
     mm_wr(MM_LOAD_A_ADDR, 0);
     mm_dma_mm2s_start(MM_DMA_A_BASE, A1, sizeof(A1));
@@ -154,7 +150,7 @@ int main(void)
     if (mm_dma_mm2s_wait(MM_DMA_B_BASE)) fail("load B");
     XTime_GetTime(&t1);
     ta = t1 - t0;
-    /* (b) A and B at the same time - v2 */
+    /* (b) A and B at the same time */
     XTime_GetTime(&t0);
     load_start(A1, sizeof(A1), 0, B1, sizeof(B1), 0);
     load_wait();

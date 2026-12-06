@@ -2,44 +2,12 @@
  * bf_prog.c - adaptive beamforming on the accelerator: complex Block-LMS,
  *             8 antennas, up to 8 beams learned at the same time
  *
- * Needs the v2.8 bitstream (hw/mm_system_v28.xsa); flow (a) runs from v2.5,
- * flow (b) needs v2.7 or later. Vitis: put THIS file, bf_data.h (from
- * gen_bf_data.py), ../simd_drv.c, ../simd_drv.h, ../simd_isa.h and
- * ../mm_accel.h in the application's src/ (no other main()). -O2, UART 115200.
- * Save the UART output to a file and plot it with plot_bf.py.
- *
- * ---------------------------------------------------------------- maths
- * Beam b has 8 complex weights w_b; its output is y = w_b^H x, its error
- * e = d_b - y (d_b = pilot of user b), and complex LMS updates
- * w_b += mu * sum_n x(n) e*(n) once per block of LC snapshots.
- * With real numbers (I = Re, Q = Im):
- *     Re y = xr.wr + xi.wi            Im y = xi.wr - xr.wi
- *     Re dw = mu sum (xr er + xi ei)  Im dw = mu sum (xi er - xr ei)
- * All 8 beams are the 8 columns of one 16 x 8 weight matrix W = [Wi; Wr],
- * so every MMUL below uses all 64 PEs.
- *
- * One block (32 rows of LC values, sent by one DMA into Matrix A):
- *     rows 0..7 Re d (8 beams) | 8..15 Im x | 16..23 Re x | 24..31 Im d
- * Matrix B holds  -I | Wi | Wr | -Wi | -I  (40 rows), so with K = 24:
- *     R_re = [Re d; Im x; Re x]^T [-I; Wi; Wr]  = Re y - Re d   (MMUL TA)
- *     R_im = [Im x; Re x; Im d]^T [Wr; -Wi; -I] = Im y - Im d   (MMUL TA)
- *     G1 = [Im x; Re x] R_re,  G2 = [Im x; Re x] R_im           (MMUL)
- *     W  = A3 [W; W; G1; G2]   A3 = [I/2 I/2 -mu*I  mu*P]       (MMUL)
- *     -Wi = 0 - Wi                                              (VSUB)
- * R = y - d = -e, so the update with -mu is the LMS step. -1.0 = -32768 is
- * exact in Q15 and the two halves I/2 give an exact 1.0.
- *
- * ---------------------------------------------------------------- flows
- * (a) one program per block: the ARM loads the block, runs the program and
- *     reads r and w back; both are checked against the ARM after EVERY block
- *     and give the learning curve (error power per beam).
- * (b) stream: ONE RUN for all blocks. LOOP over the blocks; each pass WAITs
- *     for its block (DMA event), uses Matrix A rows 0 or 256 (ping/pong, PP),
- *     SIGNALs when the half is free, while the ARM loads the next block into
- *     the other half. The ARM only starts DMAs; w is read once at the end.
- * Both are checked bit-exact against the ARM and the Python model.
- *
- * Machine-readable lines for plot_bf.py start with '@'.
+ * Flow (a): one program per block, checked against the ARM after every block.
+ * Flow (b): one RUN for all blocks (LOOP, WAIT, SIGNAL, ping/pong PP); the
+ *           final W is checked against the ARM and the Python model.
+ * Needs bf_data.h (gen_bf_data.py), ../simd_drv.c/.h, ../simd_isa.h,
+ * ../mm_accel.h; -O2; UART 115200. Data layout and maths: README.md in this
+ * folder. Lines starting with '@' are parsed by plot_bf.py.
  * ========================================================================== */
 #include <stdio.h>
 #include <stdint.h>

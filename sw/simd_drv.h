@@ -1,11 +1,10 @@
 /* ==========================================================================
- * simd_drv.h - interrupt-driven driver for the accelerator (v2.1)
+ * simd_drv.h - interrupt-driven driver for the accelerator
  *
- * Software only: runs on the v2 bitstream, no hardware change.
- * Instead of polling STATUS and the DMA status registers, the four PL
- * interrupts are connected to the ARM's interrupt controller (GIC):
+ * The four PL interrupts are connected to the ARM's interrupt controller (GIC):
  *
- *   IRQ_F2P[0]  ID 61  ctrl_regs        multiply finished or refused
+ *   IRQ_F2P[0]  ID 61  ctrl_regs        multiply done / refused, program END /
+ *                                       fault, SIGNAL
  *   IRQ_F2P[1]  ID 62  DMA 0 MM2S       A loaded into Matrix A BRAM
  *   IRQ_F2P[2]  ID 63  DMA 0 S2MM       C unloaded to DDR
  *   IRQ_F2P[3]  ID 64  DMA 1 MM2S       B loaded into Matrix B BRAM
@@ -20,8 +19,6 @@
  * Every function returns SIMD_OK (0) or a negative SIMD_E_* code;
  * simd_strerror() turns it into text.
  *
- * Vitis: add simd_drv.c, simd_drv.h and mm_accel.h to the application's src/
- * together with ONE program that has a main() (for example test_irq.c).
  * Do not mix with the polling helpers of mm_accel.h on the same DMA: the
  * interrupt handlers clear the DMA "done" bits those helpers poll for.
  * ========================================================================== */
@@ -45,8 +42,8 @@
 #define SIMD_EV_LOAD_A  (1u << 1)   /* A load complete                 */
 #define SIMD_EV_LOAD_B  (1u << 2)   /* B load complete                 */
 #define SIMD_EV_UNLOAD  (1u << 3)   /* C unload complete, cache clean  */
-#define SIMD_EV_PROG    (1u << 4)   /* program reached END or faulted  (v2.2) */
-#define SIMD_EV_SIG     (1u << 5)   /* program executed SIGNAL         (v2.7) */
+#define SIMD_EV_PROG    (1u << 4)   /* program reached END or faulted  */
+#define SIMD_EV_SIG     (1u << 5)   /* program executed SIGNAL         */
 #define SIMD_EV_LOAD    (SIMD_EV_LOAD_A | SIMD_EV_LOAD_B)
 
 /* ---------------------------------------------------------------- return codes */
@@ -60,9 +57,9 @@
 #define SIMD_E_LOADCOUNT  -7        /* loader received a different number of rows    */
 #define SIMD_E_BUSY       -8        /* accelerator or unloader still busy            */
 #define SIMD_E_ARG        -9        /* bad argument (rows, alignment)                */
-#define SIMD_E_FAULT     -10        /* program stopped with an exception (v2.2)      */
+#define SIMD_E_FAULT     -10        /* program stopped with an exception             */
 #define SIMD_E_NOPROG    -11        /* bitstream lacks program mode / this feature   */
-#define SIMD_E_ENDED     -12        /* program ended before that many SIGNALs (v2.7) */
+#define SIMD_E_ENDED     -12        /* program ended before that many SIGNALs        */
 
 /* one multiply  C(m x n) = A(m x k) * B(k x n); rows are BRAM rows (0..511) */
 typedef struct {
@@ -71,7 +68,7 @@ typedef struct {
     uint32_t opt;                   /* MM_OPT_Q15 and/or MM_OPT_TA            */
 } simd_mmul_t;
 
-/* result of the last program (v2.2) */
+/* result of the last program */
 typedef struct {
     uint32_t status;                /* PROG_STATUS: MM_PS_*                   */
     uint32_t pc;                    /* PC when it stopped                     */
@@ -106,12 +103,12 @@ int  simd_load(int mat, const int16_t *buf, int rows, int bram_row);
 int  simd_unload(int16_t *buf, int rows, int bram_row);
 int  simd_mmul(const simd_mmul_t *op);
 
-/* program mode (v2.2): needs the v2.2 bitstream */
+/* program mode */
 int  simd_prog_supported(void);                         /* instruction words, 0 = none */
 int  simd_prog_load(const uint32_t *code, int words);   /* writes + verifies IMEM      */
 int  simd_prog_start(void);                             /* RUN; then simd_wait(SIMD_EV_PROG) */
 int  simd_prog_run(uint32_t timeout_us);                /* start + wait                */
-/* v2.4: several programs in IMEM, each started at its own address */
+/* several programs in IMEM, each started at its own address */
 int  simd_prog_load_at(int addr, const uint32_t *code, int words);
 int  simd_prog_start_at(int entry);
 int  simd_prog_run_at(int entry, uint32_t timeout_us);
@@ -119,8 +116,8 @@ void simd_prog_abort(void);                             /* stops after the curre
 void simd_prog_result(simd_prog_result_t *r);           /* status of the last program  */
 const char *simd_exc_name(uint32_t cause);
 
-/* v2.7: events for WAIT, SIGNALs from a running program */
-int      simd_hw_minor(void);                          /* HWCFG minor: 5 v2.5, 7 v2.7  */
+/* events for WAIT, SIGNALs from a running program */
+int      simd_hw_minor(void);                          /* HWCFG[7:0], minor version    */
 void     simd_event_set(uint32_t mask);                /* add 1 to events in mask      */
 void     simd_event_clear(uint32_t mask);              /* clear those event counters   */
 uint32_t simd_event_counts(void);                      /* 8 x 4-bit counters           */

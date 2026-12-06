@@ -1,8 +1,5 @@
 /* ==========================================================================
- * test_vec.c - v2.5 board test: vector instructions on PE row 0
- *
- * Needs the v2.5 or v2.7 bitstream. Vitis: put THIS file, simd_drv.c, simd_drv.h,
- * simd_isa.h and mm_accel.h in src/ (no other main()). -O2, UART 115200.
+ * test_vec.c - board test: vector instructions on PE row 0
  *
  * For VADD, VSUB, VMUL (Q15) and VAXPY (Q15, s = SETS) on two sizes
  * (512 values = 64 BRAM rows, 4096 values = 512 rows):
@@ -10,6 +7,7 @@
  *   result Matrix C -> DDR (DMA 0), every value compared with the ARM.
  * Prints: PE-side cycles of the program, hardware time with and without the
  * DMA transfers, and the ARM time for the same operation.
+ * Needs simd_drv.c/.h, simd_isa.h, mm_accel.h; build with -O2; UART 115200.
  * ========================================================================== */
 #include <stdio.h>
 #include <stdint.h>

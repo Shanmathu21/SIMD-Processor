@@ -16,7 +16,7 @@ Examples
     python plot_bf.py --log board.txt              # with a saved UART log
     python plot_bf.py --port COM5                  # read the UART live (pyserial),
                                                    # saves board.txt, then plots
-    python plot_bf.py --log board.txt --save fig   # also writes fig_*.png for the report
+    python plot_bf.py --log board.txt --save fig   # also writes fig_*.png
 """
 import argparse
 import math

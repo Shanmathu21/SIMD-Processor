@@ -1,9 +1,9 @@
 /* ==========================================================================
- * simd_drv.c - interrupt-driven driver for the accelerator (v2.1)
+ * simd_drv.c - interrupt-driven driver for the accelerator
  * See simd_drv.h for the API.
  *
  * How events work (no locks needed):
- *   each interrupt handler only INCREMENTS its own counter ev_cnt[i];
+ *   each interrupt handler only increments its own counter ev_cnt[i];
  *   the main program only writes ev_ack[i]. An event is pending while
  *   ev_cnt[i] != ev_ack[i]. One writer per variable, so no race between
  *   the handler and the main program.
@@ -76,7 +76,7 @@ static volatile uint32_t dma_err_sr[EVI_N];   /* SR value of the last DMA error 
 static volatile uint32_t done_status, done_cycles;
 static volatile int      prog_pending;        /* set by main before RUN, cleared by the handler */
 static volatile int      mmul_pending;        /* set by main before START, cleared by the handler */
-static volatile uint32_t sig_seen, sig_bits;  /* v2.7: SIG_COUNT / SIG_FLAGS seen by the handler */
+static volatile uint32_t sig_seen, sig_bits;  /* SIG_COUNT / SIG_FLAGS seen by the handler */
 static volatile simd_prog_result_t prog_res;  /* filled by the handler at END / fault */
 
 /* written by the main program */
@@ -90,8 +90,8 @@ static simd_stats_t st;
 /* ctrl_regs interrupt - one line, three sources:
  *   - a register-mode multiply finished or was refused  (mmul_pending)
  *   - a program reached END or faulted                    (prog_pending, not RUNNING)
- *   - v2.7: the program executed SIGNAL and keeps running (SIG_COUNT changed)
- * The interrupt is cleared FIRST and the sources are read after that: an event
+ *   - the program executed SIGNAL and keeps running       (SIG_COUNT changed)
+ * The interrupt is cleared first and the sources are read after that: an event
  * that happens after the clear raises the interrupt again, so nothing is lost,
  * and an interrupt that finds nothing new changes nothing. */
 static void isr_done(void *ref)
@@ -101,7 +101,7 @@ static void isr_done(void *ref)
     mm_wr(MM_IRQ_STAT, 1);          /* W1C: drop the level interrupt   */
     (void)mm_rd(MM_IRQ_STAT);       /* make sure the write has landed  */
 
-    sc = mm_rd(MM_SIG_COUNT);       /* reads 0 on bitstreams before v2.7 */
+    sc = mm_rd(MM_SIG_COUNT);
     if (sc != sig_seen) {
         uint32_t f = mm_rd(MM_SIG_FLAGS);
         if (f) mm_wr(MM_SIG_FLAGS, f);
@@ -326,10 +326,10 @@ int simd_mmul(const simd_mmul_t *op)
     return e ? e : simd_wait(SIMD_EV_DONE, SIMD_TIMEOUT_US);
 }
 
-/* ================================================================ program mode (v2.2) */
+/* ================================================================ program mode */
 int simd_prog_supported(void)
 {
-    return (int)mm_rd(MM_IMEM_DEPTH);           /* reads 0 on a v2 bitstream */
+    return (int)mm_rd(MM_IMEM_DEPTH);
 }
 
 int simd_prog_load_at(int addr, const uint32_t *code, int words)
@@ -358,12 +358,12 @@ int simd_prog_start_at(int entry)
     if (mm_rd(MM_STATUS) & MM_ST_BUSY) return SIMD_E_BUSY;   /* multiply or program running */
     if (entry != entry_now) {
         mm_wr(MM_PROG_ENTRY, (uint32_t)entry);
-        /* a v2.2 bitstream has no PROG_ENTRY (reads 0): only entry 0 works there */
+        /* a bitstream without PROG_ENTRY reads 0: only entry 0 works there */
         if ((int)mm_rd(MM_PROG_ENTRY) != entry) return SIMD_E_NOPROG;
         entry_now = entry;
     }
     ev_ack[EVI_PROG] = ev_cnt[EVI_PROG];
-    sig_seen = 0;                                /* SIG_COUNT restarts at RUN (v2.7) */
+    sig_seen = 0;                                /* SIG_COUNT restarts at RUN */
     sig_bits = 0;
     prog_pending = 1;                            /* the program's END / fault is ours */
     mm_wr(MM_PROG_CTRL, 1);
@@ -415,10 +415,10 @@ const char *simd_exc_name(uint32_t cause)
     return "unknown";
 }
 
-/* ================================================================ v2.7: events and signals */
+/* ================================================================ events and signals */
 int simd_hw_minor(void)
 {
-    return (int)(mm_rd(MM_HWCFG) & 0xFFu);      /* 0: v2 / v2.2, 4: v2.4, 5: v2.5, 7: v2.7 */
+    return (int)(mm_rd(MM_HWCFG) & 0xFFu);
 }
 
 void simd_event_set(uint32_t mask)               /* add 1 to each event in mask */

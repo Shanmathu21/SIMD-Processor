@@ -1,7 +1,7 @@
 `timescale 1ns/1ps
 // ============================================================================
-// tb_mm_pe_array (v2) - outer-product PE array with shadow registers
-//   Several output tiles are streamed BACK TO BACK (K = 8, 16, 24, 8).
+// tb_mm_pe_array - outer-product PE array with shadow registers
+//   Several output tiles are streamed back to back (K = 8, 16, 24, 8).
 //   After each tile_ready the 8 shadow rows are read out during the next
 //   8 clocks - while the array already accumulates the next tile - exactly
 //   as the sequencer does. Every C value is compared with a reference.
@@ -25,7 +25,7 @@ module tb_mm_pe_array;
         .aclk(clk), .aresetn(aresetn), .a_vec(a_vec), .b_vec(b_vec),
         .mac_v(mac_v), .mac_first(mac_first), .mac_last(mac_last),
         .pe_rd_row(rd_row), .row_acc(row_acc), .tile_ready(tile_ready),
-        // v2.5 vector lanes not used in this test (MMUL path only)
+        // vector lanes not used in this test (MMUL path only)
         .vmode(1'b0), .lane_v(1'b0), .lane_x('0), .lane_b('0), .lane_c('0),
         .lane_res(), .lane_res_v());
 

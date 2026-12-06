@@ -3,14 +3,14 @@
 // mm_axis_loader - DMA MM2S stream -> one matrix BRAM (port A)
 //                         (blocks "stream_loader_a" and "stream_loader_b")
 //
-// v2: one loader per matrix. stream_loader_a is fed by DMA 0 (HP0) and
-// writes Matrix A BRAM, stream_loader_b by DMA 1 (HP2) into Matrix B BRAM,
-// so A and B load at the same time.
+// One loader per matrix: stream_loader_a is fed by DMA 0 (HP0) and writes
+// Matrix A BRAM, stream_loader_b by DMA 1 (HP2) into Matrix B BRAM, so A
+// and B load at the same time.
 //
 // One 128-bit beat = one BRAM row = 8 int16 values (element 0 in [15:0]).
 //   load_arm (pulse) : write pointer <= load_addr, rows_loaded <= 0
 // Every beat is written at the pointer, then the pointer increments.
-// v2.7: load_done pulses for one clock after the beat with TLAST (the end of
+// load_done pulses for one clock after the beat with TLAST (the end of
 // one DMA transfer) has been written into the BRAM; prog_ctrl counts it as
 // event 6 (loader A) or 7 (loader B) for the WAIT instruction.
 // The stream is always accepted (a BRAM takes one row every clock).
@@ -30,7 +30,7 @@ module mm_axis_loader #(
     input  wire                      load_arm,
     input  wire [$clog2(DEPTH)-1:0]  load_addr,
     output reg  [15:0]               rows_loaded,
-    output reg                       load_done,   // v2.7: transfer finished
+    output reg                       load_done,   // transfer finished
     // ---------------- AXI-Stream slave (from AXI DMA M_AXIS_MM2S)
     input  wire [N*DW-1:0]           s_axis_tdata,
     input  wire [N*DW/8-1:0]         s_axis_tkeep,

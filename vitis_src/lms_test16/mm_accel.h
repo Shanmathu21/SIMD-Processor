@@ -1,6 +1,6 @@
 /* ==========================================================================
  * mm_accel.h - register map and helpers for the matrix-multiply accelerator
- *              VERSION 2 (outer product, 2 DMAs, 125 MHz)
+ *              (outer product, 2 DMAs, 125 MHz)
  * Matches rtl/mm_axil_regs.v and scripts/create_mm_bd.tcl.
  *
  * Addresses (fixed in the block design):
@@ -48,25 +48,25 @@
 #define MM_INFO            0x44u   /* 0x4D080200 = 'M', N=8, depth 512      */
 #define MM_LOAD_B_COUNT    0x48u
 #define MM_HWCFG           0x4Cu   /* {clock MHz[31:16], version[15:8]}     */
-/* v2.2 program mode (instruction set: simd_isa.h) */
+/* program mode (instruction set: simd_isa.h) */
 #define MM_PROG_CTRL       0x50u   /* W   bit0 RUN, bit1 ABORT              */
 #define MM_PROG_STATUS     0x54u   /* R   MM_PS_*                           */
 #define MM_PROG_PC         0x58u
 #define MM_EXC_CAUSE       0x5Cu   /* EXC_* in simd_isa.h                   */
 #define MM_EXC_PC          0x60u
-#define MM_IMEM_DEPTH      0x64u   /* words of instruction memory, 0 = v2   */
-#define MM_PROG_ENTRY      0x68u   /* v2.4: first instruction of RUN        */
-#define MM_EVENT           0x6Cu   /* v2.7: W [7:0] add 1, [15:8] clear; R 8 x 4-bit counters */
-#define MM_SIG_FLAGS       0x70u   /* v2.7: R / W1C, bit n set by SIGNAL n  */
-#define MM_SIG_COUNT       0x74u   /* v2.7: SIGNALs since RUN               */
+#define MM_IMEM_DEPTH      0x64u   /* words of instruction memory, 0 = none */
+#define MM_PROG_ENTRY      0x68u   /* first instruction of RUN              */
+#define MM_EVENT           0x6Cu   /* W [7:0] add 1, [15:8] clear; R 8 x 4-bit counters */
+#define MM_SIG_FLAGS       0x70u   /* R / W1C, bit n set by SIGNAL n        */
+#define MM_SIG_COUNT       0x74u   /* SIGNALs since RUN                     */
 #define MM_IMEM            0x400u  /* + 4*i                                 */
 
 #define MM_PS_RUNNING      (1u << 0)
 #define MM_PS_DONE         (1u << 1)
 #define MM_PS_FAULT        (1u << 2)
 #define MM_PS_SAT          (1u << 3)
-#define MM_PS_WAITING      (1u << 4)   /* v2.7: program is in a WAIT      */
-#define MM_PS_DEPTH(ps)    (((ps) >> 5) & 7u)   /* v2.7: loop depth      */
+#define MM_PS_WAITING      (1u << 4)   /* program is in a WAIT            */
+#define MM_PS_DEPTH(ps)    (((ps) >> 5) & 7u)   /* loop depth            */
 
 #define MM_ST_BUSY         (1u << 0)
 #define MM_ST_DONE         (1u << 1)

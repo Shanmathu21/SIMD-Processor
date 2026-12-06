@@ -1,25 +1,22 @@
 /* ==========================================================================
- * lms8_demo.c - Block-LMS on the accelerator with ONE 8-sample input vector
+ * lms8_demo.c - Block-LMS on the accelerator with one 8-sample input vector
  *               and an 8-tap channel, all data written right here in the code
  *               (no Python, no lms_data.h).
  *
- * Vitis: app "lms_demo8", src/ = this file + mm_accel.h. UART 115200.
- * To try other numbers: change X8 / H below, Ctrl+S, build, Run.
+ * Needs mm_accel.h (this folder); UART 115200. To try other numbers, change
+ * X8 / H below and rebuild.
  *
- * The problem: an unknown 8-tap filter (channel) h turns the input x into
- * the desired signal d = h * x. The adaptive filter w must find h from x and
- * d only. x = your 8 samples repeated; every block uses 8 new samples, so
- * every matrix is 8 x 8 and r, g, w are vectors of 8 values.
+ * An unknown 8-tap filter (channel) h turns the input x into the desired
+ * signal d = h * x; the adaptive filter w must find h from x and d only.
+ * x = your 8 samples repeated; every block uses 8 new samples, so every
+ * matrix is 8 x 8 and r, g, w are vectors of 8 values.
  *
  * Each block = 3 multiplies on the accelerator (Q15):
  *   step 1  r = X^T w - d   (error, = -e)    MMUL with TA, A = [X ; d ; 0]
  *   step 2  g = X r         (gradient)       MMUL
  *   step 3  w = w - mu g    (update)         MMUL [I/2 I/2 -mu*I] [w ; w ; g]
  * X is the 8 x 8 tap-delay matrix X[k][j] = x[n0 + j - k].
- *
- * Output: block 0 step by step (hardware next to ARM), the error falling,
- * and the learned w next to the true h. Every block is checked bit-exact
- * against the ARM doing the same integer maths.
+ * Every block is checked bit-exact against the ARM doing the same integer maths.
  * ========================================================================== */
 #include <stdio.h>
 #include <stdint.h>

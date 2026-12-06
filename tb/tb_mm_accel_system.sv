@@ -1,12 +1,10 @@
 `timescale 1ns/1ps
 // ============================================================================
-// tb_mm_accel_system (v2) - whole PL datapath, driven like the software
-//
+// tb_mm_accel_system - whole PL datapath, driven like the software
 //   bfm      (AXI-Lite) = Zynq PS writing/reading registers
 //   dma_a    (stream)   = AXI DMA 0 (HP0) reading A from DDR
 //   dma_b    (stream)   = AXI DMA 1 (HP2) reading B from DDR  - same time as A
 //   dma_s2mm (stream)   = AXI DMA 0 writing C back to DDR
-//
 // Every case: stream A and B in parallel, set DIM/BASE/OPTIONS, START, wait
 // for IRQ, stream C out, compare with a bit-exact golden model.
 // The last case checks BRAM ping/pong: loading the next matrices and

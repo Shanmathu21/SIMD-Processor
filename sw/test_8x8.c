@@ -1,11 +1,5 @@
 /* ==========================================================================
- * test_8x8.c - manual check of the matrix-multiply accelerator (8x8), v2
- *   v2: A is loaded by DMA 0 (HP0) and B by DMA 1 (HP2); the DMAs are driven
- *   through their registers (mm_accel.h), so any Vitis BSP works.
- *
- * Use in Vitis 2020.1: empty application, put THIS file and mm_accel.h in
- * src/ (do not also add main.c - only one main() is allowed).
- * Output: USB-UART, 115200 baud.
+ * test_8x8.c - manual check of the matrix-multiply accelerator (8x8)
  *
  *   TEST 1  integer mode : A = 1..64, B = identity  -> C must equal A
  *   TEST 2  integer mode : A, B with negative values -> C = ARM result
@@ -13,6 +7,7 @@
  *   TEST 4  bad size     : DIM_M = 12               -> refused (ERR bit)
  *
  * Every step prints what it did, so if something hangs you see where.
+ * Needs mm_accel.h; UART 115200.
  * ========================================================================== */
 #include <stdio.h>
 #include <stdint.h>

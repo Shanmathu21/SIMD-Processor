@@ -4,18 +4,12 @@
  * Implements the API of simd_drv.h (and the register reads of mm_accel.h)
  * without hardware, so the board programs compile and run on a PC with the
  * stand-in Xilinx headers in sw/host/include, for example:
- *
  *   gcc -O2 -Isw/host/include -Isw -Isw/bf sw/bf/bf_prog.c sw/host/simd_host.c -o bf_host
  *   gcc -O2 -Isw/host/include -Isw -Isw/lms sw/lms/lms_prog.c sw/host/simd_host.c -o lms_host
- *   (old MinGW: add -fuse-ld=bfd if gcc cannot find 'ld')
  *
- * The model follows the RTL: mm_prog_ctrl.v (decoder, operand and size
- * checks, exception causes, LOOP stack, PP flips, events, SIGNAL),
- * mm_tile_ctrl.v / mm_writeback.v (BRAM layouts of A, A^T, B, C; 48-bit
- * sums, Q15 rounding, saturation) and mm_vector_unit.v (MOV, VSHIFT, lanes).
- * It does not model cycles (the CYCLES it reports are rough estimates) or
- * AXI / DMA timing. It checks programs and data layouts on a PC; it does not
- * replace the RTL simulation or the board.
+ * The model follows the RTL (mm_prog_ctrl.v, mm_tile_ctrl.v, mm_writeback.v,
+ * mm_vector_unit.v). It does not model cycles (the CYCLES it reports are rough
+ * estimates) or AXI / DMA timing.
  *
  * Order of PL against ARM, environment variable SIMD_HOST_ORDER:
  *   eager (default)  after every ARM action the program runs as far as it can
@@ -23,8 +17,7 @@
  *   lazy             the program only advances while the ARM waits for it,
  *                    and stops as soon as the awaited SIGNAL count is reached
  *                    (the ARM is much faster than the PL)
- * A stream that gives the same result in both orders does not depend on
- * timing: for example, the ARM never overwrites a half still in use.
+ * A stream that gives the same result in both orders does not depend on timing.
  * ========================================================================== */
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,7 +34,7 @@
 
 #define DEPTH   512                 /* rows per BRAM                     */
 #define IDEPTH  64                  /* instruction words                 */
-#define HWCFG   0x007D0208u         /* 125 MHz, v2.8 (lanes + loops + VSHIFT) */
+#define HWCFG   0x007D0208u         /* 125 MHz, version 2, minor 8       */
 #define CLK_MHZ 125.0
 
 /* ---------------------------------------------------------------- state */

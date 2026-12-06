@@ -1,9 +1,9 @@
 `timescale 1ns/1ps
 // ============================================================================
-// tb_mm_axis_loader (v2) - two loaders, as in the block design:
+// tb_mm_axis_loader - two loaders, as in the block design:
 //   stream_loader_a : DMA 0 stream -> Matrix A BRAM
 //   stream_loader_b : DMA 1 stream -> Matrix B BRAM
-// Checks: both loaders running AT THE SAME TIME with random gaps, rows land
+// Checks: both loaders running at the same time with random gaps, rows land
 // at the armed address, rows_loaded counts, rows outside are untouched,
 // re-arm overwrites, back-to-back stream at one row per clock.
 // ============================================================================

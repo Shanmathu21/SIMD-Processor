@@ -1,17 +1,17 @@
 `timescale 1ns/1ps
 // ============================================================================
-// mm_writeback - write-back stage                   (block "Write-back")
+// mm_writeback - write-back stage                   (block "write_back")
 //
 // One row of N 48-bit results arrives per clock (wb_v). Each lane:
 //   qshift = 1 : y = sat16( (x + 2^(QF-1)) >>> QF )   Q15 result, rounded
 //   qshift = 0 : y = sat16( x )                       plain integer result
-// v2: three pipeline stages so the path fits a 125 MHz clock:
+// Three pipeline stages so the path fits a 125 MHz clock:
 //   s1 register the row (it comes from the PE array's row multiplexer)
 //   s2 round and shift          s3 saturate -> BRAM C write registers
 // The row is written to Matrix C BRAM (port A) three clocks after wb_v.
 // sat is a sticky flag (cleared by start) set when any lane saturates.
-// v2.4: the vector_unit (MOV) can take the BRAM C port while write_back is
-// idle (vu_c_en selects it); c_rddata passes the port's read data out.
+// The vector_unit can take the BRAM C port while write_back is idle
+// (vu_c_en selects it); c_rddata passes the port's read data out.
 // ============================================================================
 module mm_writeback #(
     parameter N     = 8,
@@ -48,7 +48,7 @@ module mm_writeback #(
     output wire [N*DW-1:0]           bram_c_wrdata,
     (* X_INTERFACE_INFO = "xilinx.com:interface:bram:1.0 BRAM_C DOUT" *)
     input  wire [N*DW-1:0]           bram_c_rddata,
-    // ---------------- v2.4: vector_unit shares this port (Matrix C port A)
+    // ---------------- vector_unit shares this port (Matrix C port A)
     // only while write_back is idle; c_rddata returns the BRAM read data
     input  wire                      vu_c_en,
     input  wire                      vu_c_we,
@@ -97,7 +97,7 @@ module mm_writeback #(
     reg  [AB-1:0]   c_addr_r;
     reg  [N*DW-1:0] c_data_r;
 
-    // v2.4: the vector_unit takes the port while it drives vu_c_en
+    // the vector_unit takes the port while it drives vu_c_en
     assign bram_c_clk    = aclk;
     assign bram_c_rst    = 1'b0;
     assign bram_c_en     = c_en_r | vu_c_en;

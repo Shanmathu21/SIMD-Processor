@@ -1,9 +1,9 @@
 /* ==========================================================================
- * matmul8_demo.c - ONE 8x8 matrix multiply C = A * B on the accelerator,
+ * matmul8_demo.c - one 8x8 matrix multiply C = A * B on the accelerator,
  *                  with all the data written right here in the code.
  *
- * Vitis: app "mm_demo8", src/ = this file + mm_accel.h. UART 115200.
- * To try other numbers: change A and B below, Ctrl+S, build, Run.
+ * Needs mm_accel.h (this folder); UART 115200. To try other numbers, change
+ * A and B below and rebuild.
  *
  * Prints A, B, the hardware result, the ARM result, PASS/FAIL, the clock
  * cycles (35 = 8 issue clocks + 27 pipeline clocks) and one entry worked out

@@ -1,7 +1,6 @@
 `timescale 1ns/1ps
 // ============================================================================
-// AXI-Stream BFMs used in place of the AXI DMA.
-//
+// axis_bfm - AXI-Stream BFMs used in place of the AXI DMA.
 // axis_master_bfm : acts like DMA MM2S.  u_m.send(data, last)
 //                   gap_pct = chance (0-100) of an idle clock before a beat
 // axis_slave_bfm  : acts like DMA S2MM. Collects beats into data[]/last[]/

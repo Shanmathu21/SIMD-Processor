@@ -31,13 +31,13 @@ module tb_mm_axil_regs;
     wire  [AB-1:0] a_base, b_base, c_base, load_a_addr, load_b_addr, unload_addr;
     wire  [15:0] unload_rows;
 
-    // program side (v2.2): prog_ctrl is modelled by the testbench
+    // program side: prog_ctrl is modelled by the testbench
     logic prog_running = 0, prog_done = 0, prog_fault = 0, prog_sat = 0, prog_irq = 0;
     logic [7:0] prog_pc = 8'h2A, exc_pc = 8'h05;
     logic [3:0] exc_cause = 4'd3;
     wire  prog_run, prog_abort, imem_we;
     wire  [7:0]  prog_entry;
-    // v2.7: events / signals / loops (prog_ctrl side modelled here)
+    // events / signals / loops (prog_ctrl side modelled here)
     wire  [7:0]  ev_inc, ev_clr, sig_clr;
     logic [31:0] ev_count = 32'h7654_3210;
     logic [7:0]  sig_flags = 8'hA5;
@@ -218,7 +218,7 @@ module tb_mm_axil_regs;
         repeat (2) @(negedge clk);
         chk("64x64x64 accepted", n_start, 2);
 
-        // ---- v2.2 program mode: instruction memory window and program registers
+        // ---- program mode: instruction memory window and program registers
         rd_chk("IMEM_DEPTH", 12'h064, 64);
         bfm.write(12'h414, 32'hA012_3456);                   // IMEM[5]
         repeat (2) @(negedge clk);
@@ -265,13 +265,13 @@ module tb_mm_axil_regs;
         chk("prog_irq raises the interrupt", irq, 1);
         bfm.write(IRQ_STAT, 1);
 
-        // ---- v2.4 PROG_ENTRY
+        // ---- PROG_ENTRY
         rd_chk("PROG_ENTRY reset value", 12'h068, 0);
         bfm.write(12'h068, 32'h0000_0115);                   // only bits 7:0 are kept
         rd_chk("PROG_ENTRY read-back", 12'h068, 32'h15);
         chk("prog_entry port", prog_entry, 8'h15);
 
-        // ---- v2.7 EVENT, SIG_FLAGS, SIG_COUNT, PROG_STATUS extensions
+        // ---- EVENT, SIG_FLAGS, SIG_COUNT, PROG_STATUS (WAITING, loop depth)
         rd_chk("EVENT counters", 12'h06C, 32'h7654_3210);
         bfm.write(12'h06C, 32'h0000_4021);                   // add to events 0 and 5, clear event 6
         repeat (2) @(negedge clk);

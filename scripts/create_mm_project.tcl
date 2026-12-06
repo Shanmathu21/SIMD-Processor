@@ -1,25 +1,23 @@
 # ============================================================================
 # create_mm_project.tcl - Vivado project for the matrix-multiply accelerator
 #
-# Usage (Vivado Tcl console, keep the folder on a short ASCII path, e.g. C:/mm_accel):
+# Usage (Vivado Tcl console; keep the folder on a short path without spaces):
 #     source C:/mm_accel/scripts/create_mm_project.tcl
 #
-# What it does
-#   1. creates project  <root>/vivado/mm_accel.xpr  for the board below
-#   2. adds the RTL blocks (rtl/*.v) and the testbenches (tb/*)
-#   3. builds the block design (scripts/create_mm_bd.tcl) if the Digilent
-#      board files are found
+# Creates <root>/vivado/mm_accel.xpr, adds the RTL (rtl/*.v) and the
+# testbenches (tb/*), and builds the block design (create_mm_bd.tcl) if the
+# Digilent board files are found.
 #
-# Board: the PS7 DDR settings come from the board preset and MUST match the
-# real board, otherwise DDR returns corrupted data and software crashes.
+# Board: the PS7 DDR settings come from the board preset and must match the
+# real board, otherwise DDR returns corrupted data.
 #   zybo        original Zybo   (JTAG cable "Digilent Zybo", 512 MB DDR)  <- default
 #   zybo-z7-10  Zybo Z7-10      (JTAG cable "Digilent Zybo Z7", 1 GB DDR)
 # To change it:  set mm_board zybo-z7-10   before sourcing this script.
 #
-# Project folder: <root>/vivado by default; to build into another folder,
+# Project folder: <root>/vivado by default, or
 #     set mm_proj_dir C:/mm_accel/vivado_new   before sourcing this script.
-# The script REFUSES to run if that folder already exists, so a tested project
-# (its .xpr, runs and bitstream) is never overwritten by create_project -force.
+# The script stops if that folder already exists, so a tested project is
+# never overwritten by create_project -force.
 # ============================================================================
 set root      [file normalize [file join [file dirname [info script]] ..]]
 if {[info exists mm_proj_dir]} {

@@ -3,7 +3,7 @@
 // tb_mm_writeback - unit test of mm_writeback
 //   Q15 mode : round half up, >>15, saturate      raw mode : saturate only
 //   checks BRAM write port (en, we, addr, data), sticky sat flag, clear.
-//   v2: the row reaches BRAM C three clocks after wb_v (3-stage pipeline).
+//   the row reaches BRAM C three clocks after wb_v (3-stage pipeline).
 // ============================================================================
 module tb_mm_writeback;
     localparam int N = 8, DW = 16, AW = 48, QF = 15, DEPTH = 512, AB = 9;
@@ -24,7 +24,7 @@ module tb_mm_writeback;
         .wb_v(wb_v), .wb_addr(wb_addr), .row_acc(row_acc), .sat(sat),
         .bram_c_clk(c_clk), .bram_c_en(c_en), .bram_c_we(c_we), .bram_c_addr(c_addr),
         .bram_c_wrdata(c_din), .bram_c_rddata('0),
-        // v2.4 vector_unit port share: idle in this unit test
+        // vector_unit port share: idle in this unit test
         .vu_c_en(1'b0), .vu_c_we(1'b0), .vu_c_addr('0), .vu_c_wdata('0), .c_rddata());
 
     int errors = 0, checks = 0;

@@ -1,16 +1,13 @@
 `timescale 1ns/1ps
 // ============================================================================
 // mm_vector_unit - row engine on the compute side of the BRAMs
-//                                              (block "vector_unit", v2.4)
+//                                              (block "vector_unit")
 //
-// v2.4: MOV - copies a range of BRAM rows from one matrix memory to another
-//       (A, B or C, source != destination), one 128-bit row per clock,
-//       entirely inside the PL. Typical use: a result in Matrix C becomes
-//       the operand of the next MMUL (C -> B or C -> A) without a DMA round
-//       trip through DDR.
-// v2.5: VADD, VSUB, VMUL, VAXPY - element-wise on n rows (8 values per row).
-//       The arithmetic runs on PE row 0 of the PE array (8 DSPs, no extra
-//       DSPs): this block reads one row of x and one row of y per clock,
+// MOV - copies a range of BRAM rows from one matrix memory to another
+//       (A, B or C, source != destination), one 128-bit row per clock.
+// VADD, VSUB, VMUL, VAXPY - element-wise on n rows (8 values per row).
+//       The arithmetic runs on PE row 0 of the PE array (no extra DSPs):
+//       this block reads one row of x and one row of y per clock,
 //       sends them to the 8 lanes as A*B + C, takes the 8 results back,
 //       rounds (Q15) / saturates them and writes one row to the destination.
 //         VADD  x + y      (B = 1, C = y)        VSUB  x - y   (B = 1, C = -y)
@@ -20,13 +17,11 @@
 //       x and y must be in different memories; the destination may be the
 //       memory of x or y: then reads and writes share that port and the
 //       engine leaves a free clock for each write (about 2 clocks per row).
-// v2.8: VSHIFT - MOV with a lane shift sh (1..7): reads n+1 source rows and
+// VSHIFT - MOV with a lane shift sh (1..7): reads n+1 source rows and
 //       writes n rows, row i = values 8i+sh .. 8i+sh+7 of the source taken
 //       as one long vector (lanes sh..7 of row i, lanes 0..sh-1 of row i+1).
 //       The previous row is kept in a register, so it is still 1 row/clock.
 //       prog_ctrl adds whole rows of the shift (k / 8) to the source row.
-//       Use: the shifted copies of a sample stream (delay line, FIR / LMS
-//       data matrix) are built on chip from the new samples only.
 //
 // Which BRAM ports
 //   Only the compute-side ports are used, the same ones the matrix engine uses:
@@ -34,10 +29,9 @@
 //     Matrix C port A                       (shared with write_back)
 //   The sequencer and write_back multiplex these ports (vu_*_en selects).
 //   Instructions run one after the other, so the matrix engine is idle
-//   during a MOV. The DMA-side ports (loaders, unloader) stay free, so
-//   streaming to / from DDR is not disturbed.
+//   while this unit runs. The DMA-side ports (loaders, unloader) stay free.
 //
-// Pipeline (BRAM read latency 1), n rows take n + 4 clocks:
+// MOV pipeline (BRAM read latency 1), n rows take n + 4 clocks:
 //   R  read address presented on the source port          (rd_en_q)
 //   D  BRAM output valid                                    (d_v)
 //   C  all three BRAM outputs registered, no logic between  (c_v)
@@ -67,15 +61,15 @@ module mm_vector_unit #(
     input  wire [1:0]                vu_dst_mem,
     input  wire [$clog2(DEPTH)-1:0] vu_dst_row,
     input  wire [$clog2(DEPTH):0]   vu_rows,      // 1 .. DEPTH
-    input  wire [2:0]                vu_op,        // 0 MOV, 1 VADD, 2 VSUB, 3 VMUL, 4 VAXPY (v2.5)
-    input  wire                      vu_q15,       // VMUL / VAXPY: Q15 result (v2.5)
-    input  wire [DW-1:0]             vu_scalar,    // VAXPY s (v2.5)
-    input  wire [1:0]                vu_y_mem,     // second operand y (v2.5)
+    input  wire [2:0]                vu_op,        // 0 MOV, 1 VADD, 2 VSUB, 3 VMUL, 4 VAXPY
+    input  wire                      vu_q15,       // VMUL / VAXPY: Q15 result
+    input  wire [DW-1:0]             vu_scalar,    // VAXPY s
+    input  wire [1:0]                vu_y_mem,     // second operand y
     input  wire [$clog2(DEPTH)-1:0] vu_y_row,
-    input  wire [2:0]                vu_shift,     // MOV only: VSHIFT lane shift 0..7 (v2.8)
+    input  wire [2:0]                vu_shift,     // MOV only: VSHIFT lane shift 0..7
     output wire                      vu_busy,
     output wire                      vu_done,      // 1-clock pulse
-    output reg                       vu_sat,       // last vector op saturated (v2.5)
+    output reg                       vu_sat,       // last vector op saturated
     // ---------------- Matrix A port B (muxed in the sequencer)
     output wire                      vu_a_en,
     output wire                      vu_a_we,
@@ -94,7 +88,7 @@ module mm_vector_unit #(
     output wire [$clog2(DEPTH)-1:0] vu_c_addr,
     output wire [N*DW-1:0]           vu_c_wdata,
     input  wire [N*DW-1:0]           c_rddata,
-    // ---------------- v2.5: PE row 0 of the PE array as 8 lanes
+    // ---------------- PE row 0 of the PE array as 8 lanes
     output wire                      vmode,
     output reg                       lane_v,
     output reg  [N*DW-1:0]           lane_x,
@@ -114,16 +108,16 @@ module mm_vector_unit #(
     reg  [AB-1:0] rd_addr_q, wr_addr_q;
     reg  [RW-1:0] wr_data_q;
     reg  [RW-1:0] cap_a, cap_b, cap_c;           // stage C: BRAM outputs, registered
-    reg           mv_busy, mv_done;              // MOV engine (v2.4)
-    reg  [2:0]    sh_q;                          // v2.8 VSHIFT: lane shift (0 = plain MOV)
-    reg           skip_q;                        // v2.8: first source row only fills prev_q
-    reg  [RW-1:0] prev_q;                        // v2.8: previous source row
+    reg           mv_busy, mv_done;              // MOV engine
+    reg  [2:0]    sh_q;                          // VSHIFT lane shift (0 = plain MOV)
+    reg           skip_q;                        // first source row only fills prev_q
+    reg  [RW-1:0] prev_q;                        // previous source row
 
     // source row (from the registered BRAM outputs)
     wire [RW-1:0] src_data = (src_q == MEM_A) ? cap_a :
                              (src_q == MEM_B) ? cap_b : cap_c;
 
-    // v2.8 VSHIFT window: lanes sh .. 7 of the previous row, then lanes 0 .. sh-1
+    // VSHIFT window: lanes sh .. 7 of the previous row, then lanes 0 .. sh-1
     // of this row (lane 0 = bits DW-1:0). sh = 0 is a plain MOV.
     wire [2*RW-1:0] pair = {src_data, prev_q};
     reg  [RW-1:0]   win;
@@ -219,7 +213,7 @@ module mm_vector_unit #(
         end
     end
 
-    // ================================================================ v2.5 arithmetic
+    // ================================================================ arithmetic
     // Pipeline (x and y read together; one row per clock, or a free clock per
     // write when the destination memory is also a source memory):
     //   R   read addresses presented               (ar_rv)

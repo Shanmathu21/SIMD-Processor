@@ -1,12 +1,8 @@
 /* ==========================================================================
- * test_prog.c - v2.2 board test: programs in the instruction memory
- *
- * Needs the v2.2 bitstream (prog_ctrl block). Vitis 2020.1: NEW platform from
- * the new .xsa, empty application, src/ = test_prog.c + simd_drv.c +
- * simd_drv.h + simd_isa.h + mm_accel.h (no other main()). -O2, UART 115200.
+ * test_prog.c - board test: programs in the instruction memory
  *
  *   TEST 1  one-MMUL program, bit-exact against the ARM
- *   TEST 2  three MMULs (24x16x32 Q15, 16x24x8 TA, 8x8x8 integer) in ONE
+ *   TEST 2  three MMULs (24x16x32 Q15, 16x24x8 TA, 8x8x8 integer) in one
  *           program -> one interrupt, all three results bit-exact
  *   TEST 3  64x64x64 as a program vs register mode (cycle overhead)
  *   TEST 4  exceptions: illegal opcode, TRAP, bad size, does not fit,
@@ -14,22 +10,20 @@
  *   TEST 5  8 small multiplies: 8 register-mode STARTs (8 interrupts)
  *           vs one program (1 interrupt), same results, time compared
  *   TEST 6  register mode still works after programs
- *  v2.4 (skipped automatically on a v2.2 bitstream):
  *   TEST 7  C2 = A*(A*B): register mode with a DMA round trip vs one program
  *           with MOV C->B inside the PL - same result, time compared
  *   TEST 8  MOV in all six directions (A<->B, A<->C, B<->C)
  *   TEST 9  MOV exceptions (same memory, scalar memory, 0 rows, past the end)
  *   TEST 10 two programs resident in IMEM, started with simd_prog_run_at()
- *  v2.7 (skipped automatically on older bitstreams):
  *   TEST 11 LOOP + SIGNAL, the program keeps running
  *   TEST 12 nested loops (shared end, different ends, 4 levels)
  *   TEST 13 8 chunks streamed with one RUN: WAIT on the DMA, PP halves, SIGNAL
  *   TEST 14 WAIT blocks until the ARM sets an event
  *   TEST 15 exceptions: WAIT timeout, LOOP depth / nesting / count, ABORT in a WAIT
- *   TEST 16 8 chunks streamed through VADD + PP on the vector lanes (v2.5 + v2.7)
- *   TEST 17 VSHIFT: shifted copies k = 0..15 and a 64-row copy, bit-exact (v2.8)
+ *   TEST 16 8 chunks streamed through VADD + PP on the vector lanes
+ *   TEST 17 VSHIFT: shifted copies k = 0..15 and a 64-row copy, bit-exact
  * The vector instructions alone are tested by test_vec.c.
- * Copy simd_isa.h too: it has the v2.7 instruction macros.
+ * Needs simd_drv.c/.h, simd_isa.h, mm_accel.h; build with -O2; UART 115200.
  * ========================================================================== */
 #include <stdio.h>
 #include <stdint.h>
@@ -137,7 +131,7 @@ static void expect_fault(const char *name, const uint32_t *p, int n, uint32_t ca
     result(name, e == SIMD_E_FAULT && r.cause == cause && r.exc_pc == pc);
 }
 
-/* ---------------------------------------------------------------- v2.4 helpers */
+/* ---------------------------------------------------------------- helpers for TEST 7 - 17 */
 static int16_t ZERO[64] __attribute__((aligned(64)));       /* 8 BRAM rows of 0 */
 
 /* HWCFG[7:0] = minor version: 4 or more = MOV / PROG_ENTRY present */
@@ -351,14 +345,14 @@ int main(void)
         result("TEST 6  register mode after programs", ok);
     }
 
-    /* ================================================================ v2.4: MOV */
+    /* ================================================================ MOV */
     if (!mov_supported()) {
         printf("\r\n(v2.2 bitstream: MOV / PROG_ENTRY tests skipped - program the v2.4 bitstream)\r\n");
     } else {
         /* ------------------------------------------------------ TEST 7 */
         /* C1 = A*B, then C2 = A*C1: C1 must reach Matrix B.
-         * (a) v2.2 way: unload C1 to DDR, load it into B, second START
-         * (b) v2.4 way: one program, MOV C->B inside the PL            */
+         * (a) register mode: unload C1 to DDR, load it into B, second START
+         * (b) one program: MOV C->B inside the PL                          */
         const job_t b = { 16, 16, 16, 0, 1, 0, 0, 0 };
         const simd_mmul_t op1 = { 16, 16, 16, 0, 0,   0, MM_OPT_Q15 };
         const simd_mmul_t op2 = { 16, 16, 16, 0, 256, 64, MM_OPT_Q15 };
@@ -444,7 +438,7 @@ int main(void)
         }
     }
 
-    /* ================================================================ v2.7: LOOP, WAIT, SIGNAL, PP */
+    /* ================================================================ LOOP, WAIT, SIGNAL, PP */
     if (simd_hw_minor() < 7) {
         printf("\r\n(bitstream older than v2.7: LOOP / WAIT / SIGNAL tests skipped)\r\n");
     } else {
@@ -559,7 +553,7 @@ int main(void)
         }
 
         /* ------------------------------------------------------ TEST 16 */
-        /* v2.5 + v2.7: the vector lanes (PE row 0) in a stream. C[0|256] = A[0|256] + y
+        /* the vector lanes (PE row 0) in a stream. C[0|256] = A[0|256] + y
          * with VADD + PP; y stays in B rows 0..15, A and C switch halves each pass. */
         {
             uint32_t p[] = { I_CFG(16, 8, 8),
@@ -601,7 +595,7 @@ int main(void)
         printf("(TEST 17 skipped: needs the v2.8 bitstream)\r\n");
     } else {
         /* ------------------------------------------------------ TEST 17 */
-        /* v2.8 VSHIFT: 16 shifted copies of a stream in A rows 0..71 into C, each
+        /* VSHIFT: 16 shifted copies of a stream in A rows 0..71 into C, each
          * 8 rows (CFG 8 x 8); then one 64-row copy shifted by 5. */
         uint32_t p[20];
         int n = 0;

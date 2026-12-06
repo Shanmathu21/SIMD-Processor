@@ -3,8 +3,8 @@
 // mm_transpose_feed - operand feed for the outer-product PE array
 //                                                   (block "transpose_feed")
 //
-// Outer product: every clock the PE array needs ONE COLUMN of the A tile
-// (8 values, one per PE row) and ONE ROW of the B tile (8 values, one per
+// Outer product: every clock the PE array needs one column of the A tile
+// (8 values, one per PE row) and one row of the B tile (8 values, one per
 // PE column). The BRAMs give rows, so:
 //
 //   A, normal (ta = 0) : A is stored row-major. The sequencer reads 8 rows of
@@ -12,8 +12,8 @@
 //                        into one of two 8x8 register banks and, 8 clocks
 //                        later, reads the bank out column by column.
 //                        Double-buffered: while one bank is read the other
-//                        is written, so the output is one column EVERY clock.
-//   A, ta = 1          : A is stored as A^T, so a BRAM row already IS a
+//                        is written, so the output is one column every clock.
+//   A, ta = 1          : A is stored as A^T, so a BRAM row already is a
 //                        column of A - passed straight through.
 //   B                  : a BRAM row of B is already the row the PEs need.
 //

@@ -1,25 +1,19 @@
 `timescale 1ns/1ps
 // ============================================================================
 // mm_prog_ctrl - program sequencer: PC, instruction memory, decoder, loops,
-//                events, exceptions   (block "prog_ctrl", v2.2 / v2.4 / v2.5 / v2.7)
+//                events, exceptions   (block "prog_ctrl")
 //
 // The ARM writes a program into the instruction memory (AXI-Lite, offsets
 // 0x400 + 4*i in ctrl_regs), then writes PROG_CTRL.RUN. This block then
 // fetches, decodes and executes one instruction after the other: MMUL drives
-// the existing sequencer / write_back exactly like a register-mode START,
-// MOV (v2.4) and the vector instructions (v2.5) drive the vector_unit. END
-// (or a fault) raises the interrupt once for the whole program.
-// v2.4: RUN starts at PROG_ENTRY (ctrl_regs 0x68), so several programs can
-//       stay in the instruction memory and be started one after the other.
-// v2.5: SETS, VADD, VSUB, VMUL, VAXPY, run on PE row 0 as 8 vector lanes.
-// v2.7: LOOP (hardware loops, 4 levels), WAIT (for a DMA load or an ARM
-//       event), SIGNAL (interrupt without stopping) and the PP flag (operand
-//       slots alternate between the two BRAM halves on every loop pass), so
-//       one RUN can process a stream of blocks while the DMA fills the other
-//       half.
+// the sequencer / write_back exactly like a register-mode START, MOV, VSHIFT
+// and the vector instructions drive the vector_unit. END (or a fault) raises
+// the interrupt once for the whole program.
+// RUN starts at PROG_ENTRY (ctrl_regs 0x68), so several programs can stay in
+// the instruction memory and be started one after the other.
 //
-// Register mode (v2 behaviour) is unchanged: when no program runs, the
-// start / size / base / option signals from ctrl_regs pass straight through.
+// Register mode: when no program runs, the start / size / base / option
+// signals from ctrl_regs pass straight through.
 //
 // ---------------------------------------------------------------- format
 //   31    28 27    24 23      16 15       8 7        0
@@ -27,43 +21,43 @@
 //  |  OPC   | FLAGS  |    RD    |   RS1    |   RS2    |     one 32-bit word
 //  +--------+--------+----------+----------+----------+
 //  operand (RD/RS1/RS2) for memory: {MEM[1:0], SLOT[5:0]}
-//      MEM  0 = Matrix A BRAM, 1 = Matrix B, 2 = Matrix C, 3 = scalar (later)
+//      MEM  0 = Matrix A BRAM, 1 = Matrix B, 2 = Matrix C, 3 = scalar (reserved)
 //      SLOT = BRAM row / 8   (one slot = 8 rows = one 8x8 tile of int16)
 //
 // ---------------------------------------------------------------- opcodes
 //   0  TRAP    illegal instruction (empty memory is all zero -> traps)
 //   1  END     stop, PROG_STATUS.DONE, interrupt
 //   2  CFG     M = RD, N = RS1, K = RS2              (FLAGS must be 0)
-//   3  SETS    scalar s = {RS1, RS2} (16 bit, for VAXPY)  (v2.5, FLAGS must be 0)
-//   4  MOV     RD <- RS1, RS2 slots (RS2 * 8 rows)   (v2.4)
+//   3  SETS    scalar s = {RS1, RS2} (16 bit, for VAXPY)  (FLAGS must be 0)
+//   4  MOV     RD <- RS1, RS2 slots (RS2 * 8 rows)
 //              any memory to any other (A, B, C; source != destination)
-//              FLAGS bit3 PP (v2.7), bits 2:0 must be 0
-//   5  VADD    RD = RS1 + RS2        element-wise on an M x N block    (v2.5)
+//              FLAGS bit3 PP, bits 2:0 must be 0
+//   5  VADD    RD = RS1 + RS2        element-wise on an M x N block
 //   6  VSUB    RD = RS1 - RS2        (M, N from CFG, M*N/8 rows),
 //   7  VMUL    RD = RS1 * RS2        run on PE row 0 as 8 vector lanes
 //   8  VAXPY   RD = s * RS1 + RS2    FLAGS bit0 Q15 (VMUL, VAXPY only),
-//              bit3 PP (v2.7), bits 2:1 must be 0
+//              bit3 PP, bits 2:1 must be 0
 //              RS1 and RS2 in different memories; RD may be either of them
+//   9  VSHIFT  RD = RS1 shifted by k = RS2 values (0..255), M x N block
+//              (M*N/8 rows written, M*N/8 + 1 read when k mod 8 != 0):
+//              row i of RD = values 8i+k .. 8i+k+7 of RS1 read as one vector.
+//              RD and RS1 in different memories (as MOV); FLAGS bit3 PP.
 //  10  MMUL    C[RD] = A[RS1] * B[RS2]   sizes from CFG
 //              FLAGS bit0 Q15 (round, >>15)  bit1 TA (A stored as A^T)
-//                    bit2 ACC (reserved, must be 0)  bit3 PP (v2.7)
+//                    bit2 ACC (reserved, must be 0)  bit3 PP
 //  12  LOOP    repeat the instructions after LOOP up to and including
-//              address RS1, RD times (1..255)                     (v2.7)
+//              address RS1, RD times (1..255)
 //              FLAGS bits 2:0 = ping/pong memories of this loop (A, B, C),
 //              bit3 and RS2 must be 0. Loops nest 4 deep; an inner loop must
 //              end at or before the end of the loop around it.
-//  13  WAIT    wait until event RD (0..7) has a count > 0, then take one (v2.7)
+//  13  WAIT    wait until event RD (0..7) has a count > 0, then take one
 //              events 0-5: set by the ARM (EVENT register)
 //              event 6: stream_loader_a finished a DMA transfer (TLAST)
 //              event 7: stream_loader_b finished a DMA transfer
 //              {RS1, RS2} = timeout in units of 1024 clocks, 0 = wait forever
 //  14  SIGNAL  set SIG_FLAGS bit RD (0..7), count SIG_COUNT, raise the
-//              interrupt and continue                              (v2.7)
-//   9  VSHIFT  RD = RS1 shifted by k = RS2 values (0..255), M x N block   (v2.8)
-//              (M*N/8 rows written, M*N/8 + 1 read when k mod 8 != 0):
-//              row i of RD = values 8i+k .. 8i+k+7 of RS1 read as one vector.
-//              RD and RS1 in different memories (as MOV); FLAGS bit3 PP.
-//  11, 15: reserved for MTRANS -> illegal-instruction fault for now
+//              interrupt and continue
+//  11, 15: reserved -> illegal-instruction fault
 //
 // PP (ping/pong): inside a loop, on every second pass (2nd, 4th, ...) an
 //   operand of an instruction with PP set is moved to the other half of its
@@ -81,7 +75,7 @@
 //   1 ILLEGAL   TRAP or opcode not implemented
 //   2 OPERAND   wrong memory in an operand, or reserved FLAGS bits set,
 //               MOV with source = destination memory or the scalar memory,
-//               vector op with both sources in one memory (v2.5),
+//               vector op with both sources in one memory,
 //               LOOP end not after the LOOP / outside the memory, event > 7
 //   3 SIZE      CFG size not a multiple of N / zero, or a matrix does not
 //               fit in its BRAM from the given slot; MOV of 0 slots or
@@ -145,7 +139,7 @@ module mm_prog_ctrl #(
     // ---------------- program control, from / to ctrl_regs
     input  wire                      prog_run,   // 1-clock pulse
     input  wire                      prog_abort, // 1-clock pulse
-    input  wire [7:0]                prog_entry, // first instruction of RUN (v2.4)
+    input  wire [7:0]                prog_entry, // first instruction of RUN
     input  wire                      imem_we,
     input  wire [7:0]                imem_waddr,
     input  wire [31:0]               imem_wdata,
@@ -159,23 +153,23 @@ module mm_prog_ctrl #(
     output wire [7:0]                exc_pc,
     output reg  [3:0]                exc_cause,
     output reg                       prog_irq,   // 1-clock pulse: END, fault or SIGNAL
-    // ---------------- to / from vector_unit (v2.4, v2.5)
+    // ---------------- to / from vector_unit
     output reg                       vu_start,
     output reg  [1:0]                vu_src_mem,
     output reg  [$clog2(DEPTH)-1:0] vu_src_row,
     output reg  [1:0]                vu_dst_mem,
     output reg  [$clog2(DEPTH)-1:0] vu_dst_row,
     output reg  [$clog2(DEPTH):0]   vu_rows,
-    output reg  [2:0]                vu_op,      // 0 MOV, 1 VADD, 2 VSUB, 3 VMUL, 4 VAXPY (v2.5)
+    output reg  [2:0]                vu_op,      // 0 MOV, 1 VADD, 2 VSUB, 3 VMUL, 4 VAXPY
     output reg                       vu_q15,
     output reg  [15:0]               vu_scalar,
     output reg  [1:0]                vu_y_mem,
     output reg  [$clog2(DEPTH)-1:0] vu_y_row,
-    output reg  [2:0]                vu_shift,   // v2.8 VSHIFT lane shift (MOV engine)
+    output reg  [2:0]                vu_shift,   // VSHIFT lane shift (MOV engine)
     input  wire                      vu_sat,
     input  wire                      vu_busy,
     input  wire                      vu_done,
-    // ---------------- v2.7: events, signals, loops (from / to ctrl_regs, loaders)
+    // ---------------- events, signals, loops (from / to ctrl_regs, loaders)
     input  wire [7:0]                ev_inc,      // EVENT write bits 7:0 (1-clock pulses)
     input  wire [7:0]                ev_clr,      // EVENT write bits 15:8 (1-clock pulses)
     input  wire                      load_a_done, // stream_loader_a: DMA transfer finished
@@ -232,13 +226,13 @@ module mm_prog_ctrl #(
     reg           dims_ok_r, dims_vok_r;
     reg  [25:0]   tmo_cnt;                    // WAIT timeout, counts clocks down
     reg           tmo_on;
-    // v2.5 vector instructions
+    // vector instructions
     reg  [15:0]   scalar;                     // set by SETS
     reg           is_vec;                     // current instruction is VADD..VAXPY
     reg  [2:0]    v_op;
     reg           v_q15;
     reg  [1:0]    v_xm, v_ym, v_dm;
-    // v2.8 VSHIFT
+    // VSHIFT
     reg           is_shf;                     // current instruction is VSHIFT
     reg  [2:0]    v_sh;                       // lane shift (k mod 8)
     reg  [AB+1:0] sh_src;                     // first source row incl. k / 8, wide for the check
@@ -262,10 +256,10 @@ module mm_prog_ctrl #(
     wire          in_loop = (sp != 3'd0);
 
     // ---------------------------------------------------------- ping/pong operands
-    // v2.8 timing: the flips are decided in S_FETCH from the instruction being
+    // Timing: the flips are decided in S_FETCH from the instruction being
     // fetched (imem_pc) and registered with ir. The loop state cannot change
     // between FETCH and DECODE, so the result is the same as deciding in DECODE,
-    // but the loop-stack lookup is no longer in front of the size checks.
+    // but the loop-stack lookup is not in front of the size checks.
     wire [3:0]    pp_mask = in_loop ? {1'b0, ls_mask[top]} : 4'b0000;
     wire          pp_on_f = imem_pc[27] && in_loop && ls_odd[top];
     reg           flip_rd, flip_rs1, flip_rs2;
@@ -312,7 +306,7 @@ module mm_prog_ctrl #(
                            (rd[7:6] != rs1[7:6]);
     wire mov_size_ok     = (rs2 != 8'd0) && (mov_src_end <= NSLOT) && (mov_dst_end <= NSLOT);
 
-    // operand checks for VADD..VAXPY (v2.5): RD = dst, RS1 = x, RS2 = y; bit3 = PP (v2.7)
+    // operand checks for VADD..VAXPY: RD = dst, RS1 = x, RS2 = y; bit3 = PP
     wire vq15_ok   = (opc == OP_VMUL) || (opc == OP_VAXPY);       // Q15 flag allowed
     wire vec_operands_ok = (flg[2:1] == 2'b00) && (vq15_ok || !flg[0]) &&
                            (rd[7:6] != MEM_S) && (rs1[7:6] != MEM_S) && (rs2[7:6] != MEM_S) &&
@@ -322,7 +316,7 @@ module mm_prog_ctrl #(
     wire [17:0] vd_end = {{(18-AB){1'b0}}, pcb} + (mn_r >> LB);
     wire [15:0] vrows  = mn_r >> LB;                          // rows of the M x N block
 
-    // VSHIFT (v2.8): RD = dst, RS1 = src, RS2 = shift k in values; FLAGS bit3 = PP.
+    // VSHIFT: RD = dst, RS1 = src, RS2 = shift k in values; FLAGS bit3 = PP.
     // Source and destination in different memories (as MOV), not the scalar memory.
     wire shf_operands_ok = (flg[2:0] == 3'd0) && (rd[7:6] != MEM_S) && (rs1[7:6] != MEM_S) &&
                            (rd[7:6] != rs1[7:6]);
@@ -450,7 +444,7 @@ module mm_prog_ctrl #(
                         cm <= rd;  cn <= rs1;  ck <= rs2;
                         state <= S_NEXT;
                     end
-                OP_SETS:                             // v2.5: scalar for VAXPY
+                OP_SETS:                             // scalar for VAXPY
                     if (flg != 4'd0) begin
                         prog_running <= 1'b0;  prog_fault <= 1'b1;  prog_irq <= 1'b1;
                         exc_cause <= EXC_OPERAND;  epc <= pc;  state <= S_IDLE;
@@ -458,7 +452,7 @@ module mm_prog_ctrl #(
                         scalar <= {rs1, rs2};
                         state  <= S_NEXT;
                     end
-                OP_VADD, OP_VSUB, OP_VMUL, OP_VAXPY: // v2.5: lanes on PE row 0
+                OP_VADD, OP_VSUB, OP_VMUL, OP_VAXPY: // lanes on PE row 0
                     if (!vec_operands_ok) begin
                         prog_running <= 1'b0;  prog_fault <= 1'b1;  prog_irq <= 1'b1;
                         exc_cause <= EXC_OPERAND;  epc <= pc;  state <= S_IDLE;
@@ -469,7 +463,7 @@ module mm_prog_ctrl #(
                                   (opc == OP_VMUL) ? 3'd3 : 3'd4;
                         v_q15  <= flg[0];
                         v_xm   <= rs1[7:6];  v_ym <= rs2[7:6];  v_dm <= rd[7:6];
-                        pab    <= slot_row(s_rs1);      // x  (PP applied, v2.7)
+                        pab    <= slot_row(s_rs1);      // x  (PP applied)
                         pbb    <= slot_row(s_rs2);      // y
                         pcb    <= slot_row(s_rd);       // destination
                         state  <= S_CHK1;
@@ -488,7 +482,7 @@ module mm_prog_ctrl #(
                         pcb   <= slot_row(s_rd);
                         state <= S_CHK1;
                     end
-                OP_MOV:                              // v2.4: row copy in the vector_unit
+                OP_MOV:                              // row copy in the vector_unit
                     if (!mov_operands_ok) begin
                         prog_running <= 1'b0;  prog_fault <= 1'b1;  prog_irq <= 1'b1;
                         exc_cause <= EXC_OPERAND;  epc <= pc;  state <= S_IDLE;
@@ -508,7 +502,7 @@ module mm_prog_ctrl #(
                         vu_start   <= 1'b1;           // seen by the vector_unit next clock
                         state      <= S_VWAIT;
                     end
-                OP_VSHIFT:                           // v2.8: shifted row copy (MOV engine)
+                OP_VSHIFT:                           // shifted row copy (MOV engine)
                     if (!shf_operands_ok) begin
                         prog_running <= 1'b0;  prog_fault <= 1'b1;  prog_irq <= 1'b1;
                         exc_cause <= EXC_OPERAND;  epc <= pc;  state <= S_IDLE;
@@ -521,7 +515,7 @@ module mm_prog_ctrl #(
                         pcb    <= slot_row(s_rd);
                         state  <= S_CHK1;
                     end
-                OP_LOOP:                             // v2.7: push a loop
+                OP_LOOP:                             // push a loop
                     if (!loop_operands_ok) begin
                         prog_running <= 1'b0;  prog_fault <= 1'b1;  prog_irq <= 1'b1;
                         exc_cause <= EXC_OPERAND;  epc <= pc;  state <= S_IDLE;
@@ -541,7 +535,7 @@ module mm_prog_ctrl #(
                         pc                <= pc + 8'd1;  // the body follows (rs1 > pc)
                         state             <= S_FETCH;
                     end
-                OP_WAIT:                             // v2.7: wait for an event
+                OP_WAIT:                             // wait for an event
                     if (!wait_ok) begin
                         prog_running <= 1'b0;  prog_fault <= 1'b1;  prog_irq <= 1'b1;
                         exc_cause <= EXC_OPERAND;  epc <= pc;  state <= S_IDLE;
@@ -552,7 +546,7 @@ module mm_prog_ctrl #(
                         tmo_cnt <= {rs1, rs2, 10'h3FF};
                         state   <= S_EVWAIT;
                     end
-                OP_SIGNAL:                           // v2.7: interrupt, keep running
+                OP_SIGNAL:                           // interrupt, keep running
                     if (flg != 4'd0 || rd[7:3] != 5'd0) begin
                         prog_running <= 1'b0;  prog_fault <= 1'b1;  prog_irq <= 1'b1;
                         exc_cause <= EXC_OPERAND;  epc <= pc;  state <= S_IDLE;
@@ -562,7 +556,7 @@ module mm_prog_ctrl #(
                         prog_irq  <= 1'b1;
                         state     <= S_NEXT;
                     end
-                default: begin                       // TRAP and not yet implemented
+                default: begin                       // TRAP and reserved opcodes
                     prog_running <= 1'b0;  prog_fault <= 1'b1;  prog_irq <= 1'b1;
                     exc_cause <= EXC_ILLEGAL;  epc <= pc;  state <= S_IDLE;
                 end
@@ -578,7 +572,7 @@ module mm_prog_ctrl #(
                 state      <= S_CHK2;
             end
             S_CHK2:
-                if (is_shf) begin                    // v2.8: M x N block, M*N/8 rows written
+                if (is_shf) begin                    // M x N block, M*N/8 rows written
                     if (dims_vok_r && vs_end <= DEPTH && vd_end <= DEPTH) begin
                         vu_op      <= 3'd0;          // MOV engine with a lane shift
                         vu_shift   <= v_sh;
@@ -591,7 +585,7 @@ module mm_prog_ctrl #(
                         prog_running <= 1'b0;  prog_fault <= 1'b1;  prog_irq <= 1'b1;
                         exc_cause <= EXC_SIZE;  epc <= pc;  state <= S_IDLE;
                     end
-                end else if (is_vec) begin                   // v2.5: M x N block, M*N/8 rows each
+                end else if (is_vec) begin                   // M x N block, M*N/8 rows each
                     if (dims_vok_r && vx_end <= DEPTH && vy_end <= DEPTH && vd_end <= DEPTH) begin
                         vu_op      <= v_op;
                         vu_q15     <= v_q15;
@@ -634,7 +628,7 @@ module mm_prog_ctrl #(
                     state <= S_NEXT;
                 end
 
-            // ------------------------------------------------ v2.7: wait for an event
+            // ------------------------------------------------ wait for an event
             S_EVWAIT:
                 if (abort_req) begin
                     prog_running <= 1'b0;  prog_fault <= 1'b1;  prog_irq <= 1'b1;

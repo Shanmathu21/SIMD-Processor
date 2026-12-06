@@ -1,4 +1,5 @@
-# make_demo.py - beamforming demo guide (PDF) for the group
+# make_demo_guide.py - builds the beamforming demo guide (PDF) from the results in demo/out
+# usage: python make_demo_guide.py <demo/out> <output.pdf>
 import sys, os, math
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.units import mm

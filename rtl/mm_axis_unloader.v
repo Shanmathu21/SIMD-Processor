@@ -1,7 +1,7 @@
 `timescale 1ns/1ps
 // ============================================================================
 // mm_axis_unloader - Matrix C BRAM -> DMA S2MM stream
-//                                               (block "Stream unloader")
+//                                               (block "stream_unloader")
 //
 //   unload_go (pulse) : send unload_rows rows starting at unload_addr
 // Each BRAM row becomes one 128-bit beat (element 0 in bits [15:0]);

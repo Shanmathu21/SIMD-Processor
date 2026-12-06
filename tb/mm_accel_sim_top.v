@@ -1,21 +1,16 @@
 `timescale 1ns/1ps
 // ============================================================================
-// mm_accel_sim_top - simulation copy of the PL part of the v2.7 block design.
-// v2.2: prog_ctrl sits between ctrl_regs and sequencer / write_back.
-// v2.4: vector_unit (MOV) shares the compute-side BRAM ports through the
-//       sequencer (A, B port B) and write_back (C port A).
-// v2.5: vector instructions run on PE row 0 (vector_unit <-> pe_array lanes).
-// v2.7: event / signal / loop status between ctrl_regs and prog_ctrl; the
-//       loaders' load_done pulses are WAIT events 6 and 7.
-//
+// mm_accel_sim_top - simulation copy of the PL part of the block design.
 // Same custom blocks and wiring as scripts/create_mm_bd.tcl, with
 // bram_tdp_model in place of the three Block Memory Generator IPs.
+// vector_unit shares the compute-side BRAM ports through the sequencer
+// (A, B port B) and write_back (C port A); the loaders' load_done pulses
+// are WAIT events 6 and 7.
 // The DMAs and the Zynq PS are replaced by the testbench BFMs:
 //   S_AXI    <- axil_master_bfm (PS M_AXI_GP0)
 //   S_AXIS_A <- axis_master_bfm (DMA 0 MM2S, HP0)  -> stream_loader_a
 //   S_AXIS_B <- axis_master_bfm (DMA 1 MM2S, HP2)  -> stream_loader_b
 //   M_AXIS   -> axis_slave_bfm  (DMA 0 S2MM)       <- stream_unloader
-// Simulation only - the real design is the block design.
 // ============================================================================
 module mm_accel_sim_top #(
     parameter N     = 8,
@@ -77,32 +72,32 @@ module mm_accel_sim_top #(
     wire          start, busy, done, sat, ta, qshift;
     wire [7:0]    dim_m, dim_n, dim_k;
     wire [AB-1:0] a_base, b_base, c_base;
-    // program mode (v2.2)
+    // program mode
     wire          prog_run, prog_abort, imem_we, prog_running, prog_done, prog_fault;
     wire          prog_sat, prog_irq;
     wire [7:0]    imem_waddr, imem_raddr, prog_pc, exc_pc;
     wire [31:0]   imem_wdata, imem_rdata;
     wire [3:0]    exc_cause;
-    // vector_unit (v2.4)
+    // vector_unit
     wire [7:0]    prog_entry;
     wire          vu_start, vu_busy, vu_done;
     wire [1:0]    vu_src_mem, vu_dst_mem;
     wire [AB-1:0] vu_src_row, vu_dst_row;
     wire [AB:0]   vu_rows;
-    // v2.5: vector instructions on PE row 0
+    // vector instructions on PE row 0
     wire [2:0]    vu_op;
     wire          vu_q15, vu_sat, vmode, lane_v;
     wire [15:0]   vu_scalar;
     wire [1:0]    vu_y_mem;
     wire [AB-1:0] vu_y_row;
-    wire [2:0]    vu_shift;      // v2.8 VSHIFT
+    wire [2:0]    vu_shift;      // VSHIFT
     wire [N*DW-1:0] lane_x, lane_b;
     wire [N*AW-1:0] lane_c, lane_res;
     wire          lane_res_v;
     wire          vu_a_en, vu_a_we, vu_b_en, vu_b_we, vu_c_en, vu_c_we;
     wire [AB-1:0] vu_a_addr, vu_b_addr, vu_c_addr;
     wire [RW-1:0] vu_a_wdata, vu_b_wdata, vu_c_wdata, c_rddata;
-    // events / signals / loops (v2.7)
+    // events / signals / loops
     wire [7:0]    ev_inc, ev_clr, sig_clr, sig_flags;
     wire [31:0]   ev_count;
     wire [15:0]   sig_count;

@@ -71,7 +71,7 @@ $o = "out\$name"
 Push-Location $demo
 try {
     Remove-Item "$o\*.o", "$o\bf_prog.elf" -ErrorAction SilentlyContinue
-    # bf_prog.c is copied next to THIS scene's bf_data.h: #include "..." looks in the source's folder first,
+    # bf_prog.c is copied next to this scene's bf_data.h: #include "..." looks in the source's folder first,
     # so compiling it in sw\bf would pick up the default sw\bf\bf_data.h instead
     Copy-Item '..\sw\bf\bf_prog.c' "$o\bf_prog.c" -Force
     $cflags = @('-O2', '-mcpu=cortex-a9', '-mfpu=vfpv3', '-mfloat-abi=hard', '-Ibsp\include', '-I..\sw', "-I$o")

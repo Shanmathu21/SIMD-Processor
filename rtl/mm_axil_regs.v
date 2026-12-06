@@ -1,6 +1,6 @@
 `timescale 1ns/1ps
 // ============================================================================
-// mm_axil_regs - AXI-Lite control/status registers  (block "AXI-Lite regs")
+// mm_axil_regs - AXI-Lite control/status registers  (block "ctrl_regs")
 //
 // All commands come from software (Vitis) through these registers.
 //
@@ -25,34 +25,32 @@
 //  0x40    CYCLES        R       clock cycles of the last multiply
 //  0x44    INFO          R       {8'h4D, N, DEPTH[15:0]}
 //  0x48    LOAD_B_COUNT  R       rows received by the B loader since LOAD_B_ADDR was written
-//  0x4C    HWCFG         R       {CLK_MHZ[15:0], 8'd2 (version), 8'd8 (minor: v2.8)}
-//                                (minor 0 = v2 / v2.2, 4 = MOV + PROG_ENTRY, 5 = vector lanes,
-//                                 7 = loops / events, on top of the vector lanes)
-//  ---- v2.2: program mode (see mm_prog_ctrl.v for the instruction set)
-//  0x50    PROG_CTRL     W       bit0 RUN program from address 0, bit1 ABORT
+//  0x4C    HWCFG         R       {CLK_MHZ[15:0], 8'd2 (major version), 8'd8 (minor version)}
+//  ---- program mode (see mm_prog_ctrl.v for the instruction set)
+//  0x50    PROG_CTRL     W       bit0 RUN program from PROG_ENTRY, bit1 ABORT
 //  0x54    PROG_STATUS   R       bit0 RUNNING, bit1 DONE, bit2 FAULT, bit3 SAT,
-//                                bit4 WAITING (in a WAIT), bits 7:5 loop depth (v2.7)
+//                                bit4 WAITING (in a WAIT), bits 7:5 loop depth
 //  0x58    PROG_PC       R       current program counter
 //  0x5C    EXC_CAUSE     R       0 none, 1 illegal, 2 operand, 3 size, 4 PC, 5 abort,
-//                                6 loop, 7 timeout (v2.7)
+//                                6 loop, 7 timeout
 //  0x60    EXC_PC        R       address of the faulting instruction
-//  0x64    IMEM_DEPTH    R       number of instruction words (0 on v2 = no program mode)
-//  0x68    PROG_ENTRY    RW      first instruction executed by RUN (v2.4, reset 0)
-//  0x6C    EVENT         RW      v2.7: W bits 7:0 add 1 to events 0-7, bits 15:8 clear them;
+//  0x64    IMEM_DEPTH    R       number of instruction words
+//  0x68    PROG_ENTRY    RW      first instruction executed by RUN (reset 0)
+//  0x6C    EVENT         RW      W bits 7:0 add 1 to events 0-7, bits 15:8 clear them;
 //                                R = 8 x 4-bit event counters (event i in bits 4i+3:4i);
 //                                events 6 / 7 also count finished DMA loads into A / B
-//  0x70    SIG_FLAGS     R/W1C   v2.7: bit n set by SIGNAL n
-//  0x74    SIG_COUNT     R       v2.7: SIGNALs since RUN
+//  0x70    SIG_FLAGS     R/W1C   bit n set by SIGNAL n
+//  0x74    SIG_COUNT     R       SIGNALs since RUN
 //  0x400 + 4*i  IMEM[i]  RW      instruction memory (writes ignored while a program runs)
 //
-// v2: one DMA + one loader per matrix (A on HP0, B on HP2), so A and B load
-// at the same time. LOAD_DEST is gone; each loader has its own address.
+// One DMA + one loader per matrix (A on HP0, B on HP2), so A and B load at
+// the same time; each loader has its own address register.
 //
 // START is refused (STATUS.ERR = 1, IRQ raised) if a dimension is 0, not a
 // multiple of N, above 255, or a matrix does not fit in its BRAM.
 // START and RUN are ignored while a multiply or a program is running (busy).
 // The interrupt (IRQ_STAT bit0) is raised by a register-mode DONE / ERR and
-// by a program END, fault or SIGNAL (v2.7); PROG_STATUS / SIG_FLAGS tell which.
+// by a program END, fault or SIGNAL; PROG_STATUS / SIG_FLAGS tell which.
 // ============================================================================
 (* use_dsp = "no" *)
 module mm_axil_regs #(
@@ -113,11 +111,11 @@ module mm_axil_regs #(
     output wire [$clog2(DEPTH)-1:0]       unload_addr,
     output wire [15:0]                    unload_rows,
     input  wire                           unload_busy,
-    // ---------------- to / from prog_ctrl (v2.2)
+    // ---------------- to / from prog_ctrl
     output reg                            prog_run,
     output reg                            prog_abort,
     output wire [7:0]                     prog_entry,
-    output reg  [7:0]                     ev_inc,       // v2.7, 1-clock pulses
+    output reg  [7:0]                     ev_inc,       // 1-clock pulses
     output reg  [7:0]                     ev_clr,
     output reg  [7:0]                     sig_clr,
     input  wire [31:0]                    ev_count,
@@ -179,11 +177,11 @@ module mm_axil_regs #(
         end
     endfunction
 
-    // Timing: the check is pipelined over 2 clocks (it was 18 logic levels
-    // in one clock and failed 100 MHz). Stage 1 registers the products and
-    // the per-dimension checks, stage 2 registers the address-range compares.
-    // cfg_settle (below) holds off the next AXI write until both stages have
-    // seen the newest register values, so START never uses a stale result.
+    // Timing: the check is pipelined over 2 clocks. Stage 1 registers the
+    // products and the per-dimension checks, stage 2 registers the
+    // address-range compares. cfg_settle (below) holds off the next AXI write
+    // until both stages have seen the newest register values, so START never
+    // uses a stale result.
     reg  [15:0] mk_r, kn_r, mn_r;
     reg         dims_ok_r, cfg_ok;
     reg  [1:0]  cfg_settle;
@@ -301,7 +299,7 @@ module mm_axil_regs #(
                 r_done   <= 1'b1;
                 irq_pend <= 1'b1;
             end
-            if (prog_irq) irq_pend <= 1'b1;       // program END or fault
+            if (prog_irq) irq_pend <= 1'b1;       // program END, fault or SIGNAL
         end
     end
 
@@ -342,7 +340,7 @@ module mm_axil_regs #(
                     6'h10: s_axi_rdata <= r_cycles;
                     6'h11: s_axi_rdata <= {8'h4D, INFO_N, INFO_D};
                     6'h12: s_axi_rdata <= {16'd0, rows_b};
-                    6'h13: s_axi_rdata <= {CFG_MHZ, 8'd2, 8'd8};       // v2.8 (VSHIFT, v2.7 loops, v2.5 lanes)
+                    6'h13: s_axi_rdata <= {CFG_MHZ, 8'd2, 8'd8};
                     6'h15: s_axi_rdata <= {24'd0, loop_depth, prog_waiting, prog_sat, prog_fault,
                                            prog_done, prog_running};
                     6'h16: s_axi_rdata <= {24'd0, prog_pc};

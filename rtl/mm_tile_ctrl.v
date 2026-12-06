@@ -1,6 +1,6 @@
 `timescale 1ns/1ps
 // ============================================================================
-// mm_tile_ctrl - matrix-multiply sequencer, outer-product version
+// mm_tile_ctrl - matrix-multiply sequencer for the outer-product PE array
 //                                                        (block "sequencer")
 //
 //   C(MxN) = A(MxK) * B(KxN)     ta = 0 : A stored row-major (M x K)
@@ -18,9 +18,9 @@
 //   registers hold the finished tile. The 8 rows go to write_back (one per
 //   clock) while the array already computes the next tile.
 //
-// v2.4: while the sequencer is idle, the vector_unit (MOV) can use port B of
-//   Matrix A and B for reads and writes (vu_*_en selects it); its read data
-//   comes back on feed_a / feed_b, which transpose_feed ignores (feed_v = 0).
+// While the sequencer is idle, the vector_unit can use port B of Matrix A
+// and B for reads and writes (vu_*_en selects it); its read data comes back
+// on feed_a / feed_b, which transpose_feed ignores (feed_v = 0).
 //
 // Pointers use additions only:
 //   A block = a_base + ti*a_di + s*a_ds, row step a_sr
@@ -95,7 +95,7 @@ module mm_tile_ctrl #(
     // ---------------- to mm_writeback
     output wire                      wb_v,
     output wire [$clog2(DEPTH)-1:0]  wb_addr,
-    // ---------------- v2.4: vector_unit shares port B of Matrix A and B
+    // ---------------- vector_unit shares port B of Matrix A and B
     // (only while the sequencer is idle; reads come back on feed_a / feed_b)
     input  wire                      vu_a_en,
     input  wire                      vu_a_we,
@@ -134,7 +134,7 @@ module mm_tile_ctrl #(
     reg           fin;
 
     // ------------------------------------------------ outputs
-    // port B of Matrix A / B: sequencer reads, or the vector_unit (v2.4) when it
+    // port B of Matrix A / B: sequencer reads, or the vector_unit when it
     // drives vu_*_en (never at the same time: prog_ctrl runs one instruction at a time)
     assign bram_a_clk    = aclk;                     assign bram_a_rst = 1'b0;
     assign bram_a_en     = busy | vu_a_en;           assign bram_a_we  = vu_a_we;
@@ -237,7 +237,7 @@ module mm_tile_ctrl #(
                     tiles_left <= tiles_left - 16'd1;
                     if (tiles_left == 16'd1) fin <= 1'b1;
                 end
-                if (tile_ready) begin                                   // new tile ready
+                if (tile_ready) begin
                     rd_active <= 1'b1;
                     rr        <= 0;
                     c_wp      <= fin_row ? c_tile_nx : c_tile;
