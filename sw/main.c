@@ -6,7 +6,7 @@
  * For fair ARM timings build with -O2 (Release, or C/C++ Build Settings ->
  * Optimization -O2); the Debug default -O0 makes the ARM about 7x slower.
  *
- * PART 1  one 64x64x64 multiply, time of each step:
+ * PART 1  one M1 x N1 x K1 multiply (64x64x64 by default), time of each step:
  *         load A then B (one after the other)  vs  A and B at the same time
  *         (DMA 0 on HP0 + DMA 1 on HP2), compute, unload C.
  * PART 2  8 multiplies of 32x32x64 in a row:
@@ -140,10 +140,10 @@ int main(void)
     matmul_arm(A1, B1, R1, M1, N1, K1);
     XTime_GetTime(&t1);
     for (int p = 0; p < 2; p++) matmul_arm(A2[p], B2[p], R2[p], M2, N2, K2);
-    printf("ARM only, 64x64x64        : %9.2f us\r\n", us(t1 - t0));
+    printf("ARM only, %dx%dx%-10d: %9.2f us\r\n", M1, N1, K1, us(t1 - t0));
 
-    /* ================= PART 1: one 64x64x64 multiply, step by step ================= */
-    printf("\r\nPART 1: 64x64x64, time of each step\r\n");
+    /* ================= PART 1: one M1 x N1 x K1 multiply, step by step ================= */
+    printf("\r\nPART 1: %dx%dx%d, time of each step\r\n", M1, N1, K1);
     /* (a) A then B, one DMA at a time - like v1 */
     XTime_GetTime(&t0);
     mm_wr(MM_LOAD_A_ADDR, 0);
